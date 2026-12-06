@@ -1842,10 +1842,10 @@ End Sub
 '==============================================================================
 
 ' Opens Find a Time for the selected chain: when everyone on it inside your
-' firm is free, and the meeting invite for the time you pick. Works with
-' nothing selected too (just you).
+' firm is free, the times someone on the chain suggested, and the meeting
+' invite for the time you pick. Works with nothing selected too (just you).
 Public Sub NVS_FindTime()
-    Dim items As Collection, people As Collection, topic As String, owner As LongPtr
+    Dim items As Collection, people As Collection, mails As Collection, topic As String, owner As LongPtr
     owner = GetForegroundWindow()
     If mFindForm Is Nothing Then
         On Error Resume Next
@@ -1862,8 +1862,9 @@ Public Sub NVS_FindTime()
     On Error GoTo Fail
     Set items = NVS_GetSelectedItems()
     Set people = New Collection
+    Set mails = New Collection
     If items.Count > 0 Then
-        ChainPeopleFor items, people
+        ChainPeopleFor items, people, mails
         On Error Resume Next
         topic = items(1).ConversationTopic
         If topic = "" Then topic = items(1).Subject
@@ -1871,7 +1872,7 @@ Public Sub NVS_FindTime()
         topic = NVS_MEETING_SUBJECT_PREFIX & topic
     End If
     NVS_Log "Find a Time: " & people.Count & " people from the chain"
-    mFindForm.StartFor people, topic, owner
+    mFindForm.StartFor people, topic, owner, mails
     Exit Sub
 Fail:
     MsgBox "Find a Time couldn't open: " & Err.Description, vbExclamation + vbMsgBoxSetForeground, NVS_APP
@@ -1880,8 +1881,9 @@ End Sub
 ' Everyone on the chains of these emails, as Array(name, address, "R" or "O")
 ' in the order they turn up, newest email first: the sender and the To line
 ' are required, Cc is optional (NVS_CC_AS_OPTIONAL). You're left out. Only the
-' newest 30 emails of a chain are opened, so a long chain is quick too.
-Private Sub ChainPeopleFor(ByVal items As Collection, ByVal people As Collection)
+' newest 30 emails of a chain are opened, so a long chain is quick too. mails
+' gets the newest few emails (and the selected ones), for the times in them.
+Private Sub ChainPeopleFor(ByVal items As Collection, ByVal people As Collection, ByVal mails As Collection)
     Dim found As Object, convs As Object, mine As Object, sel As Object, it As Object
     Dim rows() As NvsRow, n As Long, sid As String, cid As String, k As Variant
     Dim taken() As Boolean, i As Long, j As Long, best As Long, opened As Long
@@ -1918,15 +1920,32 @@ Private Sub ChainPeopleFor(ByVal items As Collection, ByVal people As Collection
                     On Error Resume Next
                     Set it = Application.Session.GetItemFromID(rows(best).EntryID, sid)
                     On Error GoTo 0
-                    If Not it Is Nothing Then PeopleOf it, found, mine
+                    If Not it Is Nothing Then
+                        PeopleOf it, found, mine
+                        If mails.Count < 6 Then AddMail mails, it
+                    End If
                 Next
             End If
         End If
         PeopleOf sel, found, mine                    ' in case the chain couldn't be read
+        If mails.Count < 10 Then AddMail mails, sel
     Next
     For Each k In found.Keys
         people.Add found(k)
     Next
+End Sub
+
+' Adds an email (not a meeting request or the like) to mails, once.
+Private Sub AddMail(ByVal mails As Collection, ByVal it As Object)
+    Dim m As Object, id As String
+    On Error GoTo Done
+    If it.Class <> olMail Then Exit Sub
+    id = it.EntryID
+    For Each m In mails
+        If m.EntryID = id Then Exit Sub
+    Next
+    mails.Add it
+Done:
 End Sub
 
 Private Sub PeopleOf(ByVal it As Object, ByVal found As Object, ByVal mine As Object)

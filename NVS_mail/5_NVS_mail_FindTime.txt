@@ -3,9 +3,10 @@
 '
 ' Find a Time: when everyone on an email chain is free, from the keyboard.
 ' Only the people inside your firm are shown - theirs are the calendars
-' Outlook can see. Pick a time and press Enter: Outlook's meeting invite
-' opens with everyone on it. Nothing is ever sent: you check the invite, add
-' a Teams link and send it yourself.
+' Outlook can see. If someone on the chain suggested times ("Could you do
+' Tue 2-4 or Wed morning?"), those are found and checked first. Pick a time
+' and press Enter: Outlook's meeting invite opens with everyone on it.
+' Nothing is ever sent: you check the invite, add a Teams link and send it.
 '
 ' HOW TO ADD (once): in the VBA editor (Alt+F11) choose Insert > UserForm.
 ' Press F4 and change (Name) to  NVS_mail_FindTime  . Right-click the form >
@@ -19,7 +20,8 @@
 '   Enter              open the invite for that time
 '   Ctrl+C             copy the free times, to paste into a reply
 '   type a name        add someone (Enter adds them)
-'   Alt+T              their times: paste the times someone sent you
+'   Alt+U              use their times or not: the times found in the chain
+'   Alt+T              their times: change them, or paste in times someone sent
 '   Alt+P              people: Space = needed / optional, Delete = remove
 '   Alt+L              meeting length          Alt+O  also invite people outside the firm
 '   Ctrl+K             address book            F5  check the calendars again       Esc  close
@@ -57,6 +59,14 @@ Private Const FT_INVITE_OUTSIDE As Boolean = False
 ' Days of free times copied by Ctrl+C.
 Private Const FT_COPY_DAYS As Long = 5
 
+' The bullet Ctrl+C puts before each time: 8226 = a round bullet, 42 = *,
+' 45 = -.
+Private Const FT_COPY_BULLET As Long = 8226
+
+' True = look through the chain's newest emails for times someone suggested
+' ("Could you do Tue 2-4 or Wed morning?") and check those first.
+Private Const FT_SCAN_CHAIN As Boolean = True
+
 '------------------------------------------------------------------------------
 ' Internals
 '------------------------------------------------------------------------------
@@ -65,7 +75,7 @@ Private Const ROW_H As Single = 15            ' height of a row in the lists
 Private Const NAME_ROWS As Long = 8           ' suggestions shown under Add someone
 Private Const EARLY_MIN As Long = 420         ' 7 AM: as early as "before 9" reaches back
 Private Const LATE_MIN As Long = 1200         ' 8 PM: as late as "after 7" or "evening" reaches
-Private Const THEIR_HINT As String = "Type or paste them as written:   tue 2-4,   wed 10-11:30 ET,   thu after 3"
+Private Const THEIR_HINT As String = "Type or paste times someone can do, as written:   tue 2-4,   wed 10-11:30 ET,   thu after 3"
 
 ' Kinds of row in the times list
 Private Const K_FREE As Long = 0              ' everyone needed is free
@@ -98,6 +108,7 @@ Private WithEvents lblPeopleHit As MSForms.Label     ' invisible click area over
 Private WithEvents sbPeople As MSForms.ScrollBar
 Private WithEvents chkOut As MSForms.CheckBox
 Private WithEvents txtTheir As MSForms.TextBox
+Private WithEvents chkTheir As MSForms.CheckBox     ' use their times, or every free time
 Private WithEvents cboLen As MSForms.ComboBox
 Private WithEvents txtTimesKeys As MSForms.TextBox   ' takes the keyboard for the times list
 Private WithEvents lblTimesHit As MSForms.Label
@@ -112,7 +123,7 @@ Private lblAdd As MSForms.Label
 Private lblAddHint As MSForms.Label
 Private lblPeople As MSForms.Label
 Private lblOutNames As MSForms.Label
-Private lblTheir As MSForms.Label
+Private lblTheirSrc As MSForms.Label                ' where their times came from
 Private lblTheirInfo As MSForms.Label
 Private lblTimes As MSForms.Label
 Private lblTimesInfo As MSForms.Label
@@ -186,6 +197,15 @@ Private mWinN As Long                                ' their times, as typed
 Private mWinS() As Date
 Private mWinE() As Date
 
+' Their times found in the chain
+Private mFoundText As String                         ' what was put in the box
+Private mFoundFrom As String                         ' "found in Jane Smith's email of Mon 11/30"
+Private mScanned As Boolean                          ' the chain's emails were looked through
+Private mScanNewest As Date                          ' the newest email then
+Private mRef As Date                                 ' the day "tuesday" and "tomorrow" count from
+Private mOne() As Boolean                            ' ParseTimes: window k is a time on its own ("at 2")
+Private mStrict As Boolean                           ' reading an email: only clear times count
+
 ' Add someone: the suggestions on screen
 Private mSugN As Long
 Private mSugSel As Long
@@ -225,8 +245,10 @@ Private Declare PtrSafe Sub CopyBytes Lib "kernel32" Alias "RtlMoveMemory" (ByVa
 '==============================================================================
 
 ' Called by NVS_FindTime (file 1). people: a Collection of Array(name,
-' address, "R" or "O") from the chain. topic: the invite's subject.
-Public Sub StartFor(ByVal people As Collection, ByVal topic As String, ByVal owner As LongPtr)
+' address, "R" or "O") from the chain. topic: the invite's subject. mails:
+' the chain's newest emails, looked through for times someone suggested.
+Public Sub StartFor(ByVal people As Collection, ByVal topic As String, ByVal owner As LongPtr, _
+                    Optional ByVal mails As Collection)
     Dim v As Variant, keep As Boolean
     On Error GoTo Fail
     mOwner = owner
@@ -260,14 +282,22 @@ Public Sub StartFor(ByVal people As Collection, ByVal topic As String, ByVal own
         Next
         mIgnore = True
         txtTheir.Text = ""
+        chkTheir.Value = False
         txtAdd.Text = ""
         chkOut.Value = FT_INVITE_OUTSIDE
         mIgnore = False
         mWinN = 0
+        mFoundText = ""
+        mFoundFrom = ""
+        mScanned = False
+        mScanNewest = 0
+        If FT_SCAN_CHAIN Then FindChainTimes mails
         mPSel = 1
         mPTop = 1
         mRSel = 0
         mRTop = 1
+    ElseIf FT_SCAN_CHAIN Then
+        If NewestMail(mails) > mScanNewest Then FindChainTimes mails    ' an email came in since
     End If
     HideSug
     ShowOutside
@@ -366,14 +396,26 @@ Private Sub BuildUI()
     lblOutNames.WordWrap = True
 
     ' Right: their times, the times list and its length.
-    Set lblTheir = NewLabel(Me, 0, 0, 300, 12, "Their times  (if someone sent you times they can do)")
-    lblTheir.Accelerator = "T"
+    Set chkTheir = Me.Controls.Add("Forms.CheckBox.1")
+    With chkTheir
+        .Caption = "Use their times"
+        .Accelerator = "U"
+        .Font.Name = UI_FONT
+        .Font.Size = 9
+        .BackStyle = 0
+        .WordWrap = False
+        .AutoSize = True
+        .ControlTipText = "Ticked: only the times in the box are checked. Unticked: every free time is listed."
+    End With
+    Set lblTheirSrc = NewLabel(Me, 0, 0, 300, 12, "")
+    lblTheirSrc.ForeColor = C_GRAY
+    lblTheirSrc.Font.Size = 8
     Set txtTheir = NewText(Me, 0, 0, 300, 30)
     With txtTheir
         .MultiLine = True                   ' times pasted from an email keep their lines
         .WordWrap = True
         .EnterKeyBehavior = False
-        .ControlTipText = "Only these times are checked. Clear the box to see every free time."
+        .ControlTipText = "Their times (Alt+T): found in the chain, or type or paste them. Clear the box to see every free time."
     End With
     Set lblTheirInfo = NewLabel(Me, 0, 0, 300, 11, "")
     lblTheirInfo.ForeColor = C_GRAY
@@ -421,7 +463,7 @@ Private Sub BuildUI()
         "Up/Down pick a time    Left/Right move it 15 min    PgUp/PgDn next day    " & _
         "Enter invite (nothing is sent)    Ctrl+C copy the times" & vbCrLf & _
         "Type to add someone    Alt+P people: Space = needed/optional, Del = remove    " & _
-        "Alt+T their times    F5 refresh    Esc close")
+        "Alt+U their times on/off    Alt+T change them    Esc close")
     lblKeys.ForeColor = C_GRAY
     lblKeys.Font.Size = 8
     lblKeys.WordWrap = True
@@ -449,6 +491,7 @@ Private Sub BuildUI()
     Set lblSugHit = NewLabel(fraSug, 0, 0, 10, 10, "")
 
     mLen = FT_LENGTH
+    mRef = Date
     cboLen.Text = LengthText(mLen)
     If Not ParseHours(FT_HOURS, mHourFrom, mHourTo) Then
         mHourFrom = 8 * 60
@@ -501,8 +544,9 @@ Private Sub Arrange()
     lblOutNames.Visible = (mON > 0)
 
     ' Right
-    lblTheir.Move rx, 6, rw, 12
-    txtTheir.Move rx, 19, rw, 30
+    chkTheir.Move rx, 3
+    lblTheirSrc.Move rx + chkTheir.Width + 8, 6, rw - chkTheir.Width - 8, 12
+    txtTheir.Move rx, 20, rw, 29
     lblTheirInfo.Move rx, 50, rw, 11
     lblTimes.Move rx, 68
     cboLen.Move rx + rw - 66, 64, 66, 18
@@ -1423,7 +1467,7 @@ Private Sub BuildRows()
     ReDim mRWho(1 To 32)
     ReDim mRBand(1 To 32)
     mNote = ""
-    If mWinN > 0 Then TheirRows Else FreeRows
+    If UsingTheir() Then TheirRows Else FreeRows
     SetBands
 
     mRSel = 0
@@ -1713,6 +1757,11 @@ Private Sub SetBands()
     Next
 End Sub
 
+' Their times are in use: there are some in the box, and it's ticked.
+Private Function UsingTheir() As Boolean
+    If mWinN > 0 Then UsingTheir = (chkTheir.Value = True)
+End Function
+
 ' Rows that are times (not notes): they can be picked and invited for.
 Private Function Selectable(ByVal r As Long) As Boolean
     If r < 1 Or r > mRN Then Exit Function
@@ -1770,7 +1819,7 @@ End Function
 Private Sub ShowHeader()
     Dim s As String, p As Long, n As Long, x As Single
     On Error Resume Next
-    If mWinN > 0 Then
+    If UsingTheir() Then
         s = "Their times: who's free"
     Else
         For p = 2 To mPN
@@ -1781,7 +1830,7 @@ Private Sub ShowHeader()
     If lblTimes.Caption <> s Then lblTimes.Caption = s
     If mWaiting > 0 Then
         s = "checking " & mWaiting & IIf(mWaiting = 1, " calendar...", " calendars...")
-    ElseIf mWinN > 0 Then
+    ElseIf UsingTheir() Then
         s = ""
     Else
         s = HoursText()
@@ -1858,11 +1907,15 @@ Fail:
     MsgBox "Couldn't open the invite: " & Err.Description, vbExclamation + vbMsgBoxSetForeground, "Find a Time"
 End Sub
 
-' Ctrl+C: the free times as text for a reply, from the selected day on, a
-' line a day:   Tue 11/24: 9 - 10:30 AM, 2 - 4 PM
+' Ctrl+C: the free times as text for a reply, from the selected day on, with
+' a bullet (FT_COPY_BULLET) before each time:
+'     Wednesday, December 9th
+'
+'     * 1:30pm - 2:00pm
+'     * 4:00pm - 5:30pm
 Private Sub CopyTimes()
-    Dim r As Long, first As Long, s As String, ln As String, nDays As Long, lastDay As Date
-    Dim a As Long, b As Long, zone As String, d As Date
+    Dim r As Long, first As Long, s As String, nDays As Long, lastDay As Date
+    Dim a As Long, b As Long, d As Date
     On Error GoTo Failed
     first = mRSel
     If first < 1 Then first = 1
@@ -1875,12 +1928,10 @@ Private Sub CopyTimes()
             d = DayOfQ(mRA(r))
             If d <> lastDay Then
                 If nDays = FT_COPY_DAYS Then Exit For
-                If ln <> "" Then s = s & ln & vbCrLf
-                ln = Format$(d, "ddd m/d") & ": "
+                If s <> "" Then s = s & vbCrLf
+                s = s & LongDay(d) & vbCrLf & vbCrLf
                 nDays = nDays + 1
                 lastDay = d
-            Else
-                ln = ln & ", "
             End If
             ' On the half hour, if the meeting still fits.
             a = mRA(r) + (mRA(r) Mod 2)
@@ -1889,17 +1940,15 @@ Private Sub CopyTimes()
                 a = mRA(r)
                 b = mRB(r)
             End If
-            ln = ln & RangeText(QTime(a), QTime(b))
+            s = s & ChrW$(FT_COPY_BULLET) & " " & AmPm(QTime(a)) & " - " & AmPm(QTime(b)) & vbCrLf
         End If
     Next
-    If ln <> "" Then s = s & ln
     If s = "" Then
         Beep
-        If mWinN > 0 Then SetStatus "None of their times work, so there's nothing to copy." Else SetStatus "No free times to copy."
+        If UsingTheir() Then SetStatus "None of their times work, so there's nothing to copy." Else SetStatus "No free times to copy."
         Exit Sub
     End If
-    zone = ZoneShort()
-    If zone <> "" Then s = s & vbCrLf & "(all times " & zone & ")"
+    s = Left$(s, Len(s) - 2)                ' no line break after the last time
     If PutOnClipboard(s) Then
         SetStatus "Copied the free times for " & nDays & IIf(nDays = 1, " day", " days") & _
                   " - paste them into your reply (Ctrl+V)."
@@ -1942,26 +1991,6 @@ Private Function PutOnClipboard(ByVal s As String) As Boolean
     CloseClipboard
 End Function
 
-' Your time zone the way emails write it ("ET"); "" if it isn't one of these.
-Private Function ZoneShort() As String
-    Dim zid As String
-    On Error Resume Next
-    zid = Application.TimeZones.CurrentTimeZone.ID
-    On Error GoTo 0
-    Select Case zid
-        Case "Eastern Standard Time", "US Eastern Standard Time": ZoneShort = "ET"
-        Case "Central Standard Time": ZoneShort = "CT"
-        Case "Mountain Standard Time", "US Mountain Standard Time": ZoneShort = "MT"
-        Case "Pacific Standard Time": ZoneShort = "PT"
-        Case "GMT Standard Time": ZoneShort = "UK time"
-        Case "W. Europe Standard Time", "Romance Standard Time", "Central Europe Standard Time": ZoneShort = "CET"
-        Case "China Standard Time": ZoneShort = "HKT"
-        Case "Singapore Standard Time": ZoneShort = "SGT"
-        Case "Tokyo Standard Time": ZoneShort = "JST"
-        Case "India Standard Time": ZoneShort = "IST"
-    End Select
-End Function
-
 '------------------------------------------------------------------------------
 ' Words for times
 '------------------------------------------------------------------------------
@@ -1984,6 +2013,33 @@ Private Function RangeText(ByVal t1 As Date, ByVal t2 As Date) As String
     Else
         RangeText = ClockText(t1) & " - " & ClockText(t2)
     End If
+End Function
+
+' "Wednesday, December 9th".
+Private Function LongDay(ByVal d As Date) As String
+    LongDay = Choose(Weekday(d), "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday") & _
+              ", " & Choose(Month(d), "January", "February", "March", "April", "May", "June", "July", _
+              "August", "September", "October", "November", "December") & " " & Ordinal(Day(d))
+End Function
+
+' "1st", "2nd", "3rd", "4th" ... "11th", "21st".
+Private Function Ordinal(ByVal n As Long) As String
+    Select Case n Mod 100
+        Case 11, 12, 13
+            Ordinal = n & "th"
+        Case Else
+            Select Case n Mod 10
+                Case 1: Ordinal = n & "st"
+                Case 2: Ordinal = n & "nd"
+                Case 3: Ordinal = n & "rd"
+                Case Else: Ordinal = n & "th"
+            End Select
+    End Select
+End Function
+
+' "1:30pm", "12:00pm": a time the way the copied times write it.
+Private Function AmPm(ByVal t As Date) As String
+    AmPm = LCase$(Replace(Format$(t, "h:nn AM/PM"), " ", ""))
 End Function
 
 ' "2" or "2:30": a time without its AM / PM.
@@ -2372,7 +2428,7 @@ Private Function CommonKey(ByVal KeyCode As MSForms.ReturnInteger, ByVal Shift A
             If Shift = 2 Then InviteSelected Else CommonKey = False      ' Ctrl+Enter: the invite
         Case vbKeyK
             If Shift = 2 Then PickFromAddressBook Else CommonKey = False ' Ctrl+K: address book
-        Case vbKeyA, vbKeyP, vbKeyT, vbKeyW, vbKeyL
+        Case vbKeyA, vbKeyP, vbKeyT, vbKeyW, vbKeyL, vbKeyU
             If Shift = 4 Then GoAlt k Else CommonKey = False             ' in case a label's Alt key didn't
         Case Else
             CommonKey = False
@@ -2396,6 +2452,8 @@ Private Sub GoAlt(ByVal key As Long)
         Case vbKeyL
             cboLen.SetFocus
             SetFocusMark 0
+        Case vbKeyU
+            chkTheir.Value = Not (chkTheir.Value = True)     ' chkTheir_Click does the rest
     End Select
 End Sub
 
@@ -2634,6 +2692,9 @@ End Sub
 
 Private Sub txtTheir_Change()
     If mIgnore Then Exit Sub
+    mIgnore = True                          ' typing times in means using them
+    chkTheir.Value = (Trim$(txtTheir.Text) <> "")
+    mIgnore = False
     ApplyTheir
     BuildRows
 End Sub
@@ -2658,9 +2719,10 @@ Private Sub txtTheir_MouseDown(ByVal Button As Integer, ByVal Shift As Integer, 
     HideSug
 End Sub
 
-' Reads the Their times box and shows how it was understood.
+' Reads the Their times box and shows how it was understood, and where the
+' times came from.
 Private Sub ApplyTheir()
-    Dim info As String
+    Dim info As String, src As String
     mWinN = ParseTimes(txtTheir.Text, mWinS, mWinE, info)
     If Trim$(txtTheir.Text) = "" Then
         lblTheirInfo.Caption = THEIR_HINT
@@ -2668,10 +2730,55 @@ Private Sub ApplyTheir()
     ElseIf mWinN = 0 Then
         lblTheirInfo.Caption = "Type a day and a time, like  tue 2-4" & IIf(info <> "", "   (" & info & ")", "")
         lblTheirInfo.ForeColor = C_RED
-    Else
+    ElseIf chkTheir.Value = True Then
         lblTheirInfo.Caption = "Read as:  " & info
         lblTheirInfo.ForeColor = C_GRAY
+    Else
+        lblTheirInfo.Caption = "Not in use (Alt+U uses them):  " & info
+        lblTheirInfo.ForeColor = C_GRAY
     End If
+    If chkTheir.Value = True Then txtTheir.ForeColor = C_TEXT Else txtTheir.ForeColor = C_GRAY
+    If mFoundFrom <> "" Then
+        src = mFoundFrom
+        If txtTheir.Text <> mFoundText Then src = src & ", changed"
+    ElseIf mScanned Then
+        src = "none found in the chain"
+    End If
+    If lblTheirSrc.Caption <> src Then lblTheirSrc.Caption = src
+End Sub
+
+' Use their times, or every free time.
+Private Sub chkTheir_Click()
+    If mIgnore Then Exit Sub
+    ApplyTheir
+    BuildRows
+    If chkTheir.Value = True And Trim$(txtTheir.Text) = "" Then
+        On Error Resume Next
+        txtTheir.SetFocus                   ' nothing to use yet: type them in
+        SetFocusMark 0
+    End If
+End Sub
+
+Private Sub chkTheir_KeyDown(ByVal KeyCode As MSForms.ReturnInteger, ByVal Shift As Integer)
+    Dim k As Long
+    SetFocusMark 0
+    HideSug
+    k = KeyCode
+    If (k = vbKeyReturn Or k = vbKeyDown) And Shift = 0 Then     ' on to the times
+        KeyCode = 0
+        FocusList 2
+        Exit Sub
+    End If
+    CommonKey KeyCode, Shift
+End Sub
+
+Private Sub chkTheir_KeyUp(ByVal KeyCode As MSForms.ReturnInteger, ByVal Shift As Integer)
+    SetFocusMark 0
+End Sub
+
+Private Sub chkTheir_MouseDown(ByVal Button As Integer, ByVal Shift As Integer, ByVal X As Single, ByVal Y As Single)
+    SetFocusMark 0
+    HideSug
 End Sub
 
 '--- Length -------------------------------------------------------------------
@@ -2682,7 +2789,7 @@ Private Sub cboLen_Change()
     m = ParseLength(cboLen.Text)
     If m > 0 And m <> mLen Then
         mLen = m
-        If mWinN > 0 Then ApplyTheir        ' a single time typed lasts as long as the meeting
+        If Trim$(txtTheir.Text) <> "" Then ApplyTheir     ' a single time lasts as long as the meeting
         BuildRows
     End If
 End Sub
@@ -2809,57 +2916,86 @@ Private Sub UserForm_MouseMove(ByVal Button As Integer, ByVal Shift As Integer, 
 End Sub
 
 '------------------------------------------------------------------------------
-' Reading typed times
+' Reading times as people write them
 '------------------------------------------------------------------------------
 
-' Reads times typed the way people write them in emails - "tue 2-4pm, wed
-' 10-11:30 ET", "thursday after 3", "11/26 9am-12", "tomorrow morning",
-' "mon or tue 2-4" - into windows of your local time. Returns how many there
-' are; info says how they were read (and anything that couldn't be).
-Private Function ParseTimes(ByVal typed As String, wS() As Date, wE() As Date, ByRef info As String) As Long
+' Reads times written the way people write them - "tue 2-4pm, wed 10-11:30
+' ET", "thursday after 3", "11/26 9am-12", "tomorrow morning", "mon or tue
+' 2-4" - into windows of your local time. Returns how many there are; info
+' says how they were read (and anything that couldn't be). refDay: the day
+' "tuesday" and "tomorrow" count from (an email's date; today if left out).
+' strict: reading an email, where only clear times count and a time needs a
+' day with it.
+Private Function ParseTimes(ByVal typed As String, wS() As Date, wE() As Date, ByRef info As String, _
+                            Optional ByVal refDay As Date, Optional ByVal strict As Boolean) As Long
     Dim s As String, pieces() As String, i As Long, j As Long, n As Long, k As Long, cnt As Long
     Dim pDays() As Collection, pHas() As Boolean, pS() As Long, pE() As Long, pZone() As String
     Dim pOK() As Boolean, zoneAll As String, useDays As Collection, d As Variant, z As String
-    Dim st As Date, en As Date, bad As String, shown As String, converted As Boolean
+    Dim bad As String, shown As String, converted As Boolean, lead As Boolean, pOne() As Boolean, pc As String
 
     info = ""
+    If CDbl(refDay) = 0 Then mRef = Date Else mRef = Int(refDay)
+    mStrict = strict
     s = NormalizeTimes(typed)
     If Trim$(Replace(s, ",", "")) = "" Then Exit Function
     pieces = Split(s, ",")
     n = UBound(pieces)
+    ' "tuesday, december 1st" and "tue, 12/1" are one day, not two.
+    For i = n - 1 To 0 Step -1
+        If EndsWithWeekday(pieces(i)) And StartsWithDate(pieces(i + 1)) Then
+            pieces(i) = pieces(i) & " " & pieces(i + 1)
+            pieces(i + 1) = ""
+        End If
+    Next
     ReDim pDays(0 To n)
     ReDim pHas(0 To n)
     ReDim pS(0 To n)
     ReDim pE(0 To n)
     ReDim pZone(0 To n)
     ReDim pOK(0 To n)
+    ReDim pOne(0 To n)
     For i = 0 To n
         Set pDays(i) = New Collection
-        If Trim$(pieces(i)) <> "" Then
-            pOK(i) = ParsePiece(Trim$(pieces(i)), pDays(i), pHas(i), pS(i), pE(i), pZone(i))
+        pc = Trim$(pieces(i))
+        If pc <> "" Then
+            If mStrict And i > 0 Then
+                If AllDigits(pc) And Len(pc) <= 2 Then
+                    If pHas(i - 1) Then pc = "at " & pc         ' "at 10 or 11": 11 is a time too
+                End If
+            End If
+            pOK(i) = ParsePiece(pc, pDays(i), pHas(i), pS(i), pE(i), pZone(i), pOne(i))
             If Not pOK(i) Then bad = bad & ", '" & Trim$(pieces(i)) & "'"
             If pZone(i) <> "" And zoneAll = "" Then zoneAll = pZone(i)
         End If
     Next
 
-    ' Days with no times take the times after them ("mon or tue 2-4"); times
-    ' with no day take the days before them ("tue 10-11, 2-4").
+    ' Days with no times take the times after them ("mon or tue 2-4"), or
+    ' else the times before them that had no day ("2-4pm, tue or wed") - in
+    ' an email, any times before them ("tue at 2 or wed"). Times with no day
+    ' take the days before them ("tue 10-11, 2-4").
     For i = 0 To n
         If pOK(i) And Not pHas(i) And pDays(i).Count > 0 Then
             For j = i + 1 To n
                 If pOK(j) And pHas(j) Then
-                    pS(i) = pS(j)
-                    pE(i) = pE(j)
-                    pHas(i) = True
+                    TakeTimes i, j, pS, pE, pZone, pHas, pOne
                     Exit For
                 End If
             Next
+            If Not pHas(i) Then
+                For j = i - 1 To 0 Step -1
+                    If pOK(j) And pHas(j) And (mStrict Or pDays(j).Count = 0) Then
+                        TakeTimes i, j, pS, pE, pZone, pHas, pOne
+                        Exit For
+                    End If
+                Next
+            End If
         End If
     Next
 
     cnt = 0
     ReDim wS(1 To 64)
     ReDim wE(1 To 64)
+    ReDim mOne(1 To 64)
     Set useDays = Nothing
     For i = 0 To n
         If pOK(i) Then
@@ -2870,15 +3006,22 @@ Private Function ParseTimes(ByVal typed As String, wS() As Date, wE() As Date, B
             End If
             z = pZone(i)
             If z = "" Then z = zoneAll
-            If useDays Is Nothing Then
-                ' No day at all: every day shown.
-                For k = 1 To mDayN
-                    AddWindow wS, wE, cnt, mDay(k), pS(i), pE(i), z, converted
-                Next
-            Else
+            If Not useDays Is Nothing Then
                 For Each d In useDays
-                    AddWindow wS, wE, cnt, CDate(d), pS(i), pE(i), z, converted
+                    AddWindow wS, wE, cnt, CDate(d), pS(i), pE(i), z, converted, pOne(i)
                 Next
+            ElseIf Not mStrict Then
+                ' No day yet: every day shown - unless a day comes later and
+                ' takes these times ("2-4pm, tue or wed").
+                lead = False
+                For j = i + 1 To n
+                    If pOK(j) And pDays(j).Count > 0 Then lead = True
+                Next
+                If Not lead Then
+                    For k = 1 To mDayN
+                        AddWindow wS, wE, cnt, mDay(k), pS(i), pE(i), z, converted, pOne(i)
+                    Next
+                End If
             End If
         End If
     Next
@@ -2900,9 +3043,21 @@ Private Function ParseTimes(ByVal typed As String, wS() As Date, wE() As Date, B
     info = shown
 End Function
 
+' Piece i takes piece j's times (and its time zone, if it has none).
+Private Sub TakeTimes(ByVal i As Long, ByVal j As Long, pS() As Long, pE() As Long, pZone() As String, _
+                      pHas() As Boolean, pOne() As Boolean)
+    pS(i) = pS(j)
+    pE(i) = pE(j)
+    If pZone(i) = "" Then pZone(i) = pZone(j)
+    pHas(i) = True
+    pOne(i) = pOne(j)
+End Sub
+
+' Adds a window (unless it's already there). one: a time on its own ("at 2").
 Private Sub AddWindow(wS() As Date, wE() As Date, ByRef cnt As Long, ByVal dayDate As Date, _
-                      ByVal sMin As Long, ByVal eMin As Long, ByVal zone As String, ByRef converted As Boolean)
-    Dim st As Date, en As Date
+                      ByVal sMin As Long, ByVal eMin As Long, ByVal zone As String, ByRef converted As Boolean, _
+                      ByVal one As Boolean)
+    Dim st As Date, en As Date, k As Long
     If eMin <= sMin Then Exit Sub
     If cnt >= UBound(wS) Then Exit Sub
     st = dayDate + sMin / 1440#
@@ -2911,9 +3066,13 @@ Private Sub AddWindow(wS() As Date, wE() As Date, ByRef cnt As Long, ByVal dayDa
         st = ToLocal(st, zone, converted)
         en = ToLocal(en, zone, converted)
     End If
+    For k = 1 To cnt
+        If Abs(wS(k) - st) < 1 / 2880# And Abs(wE(k) - en) < 1 / 2880# Then Exit Sub
+    Next
     cnt = cnt + 1
     wS(cnt) = st
     wE(cnt) = en
+    mOne(cnt) = one
 End Sub
 
 ' "2:00 PM", or "2 PM" on the hour.
@@ -2921,13 +3080,16 @@ Private Function ClockText(ByVal t As Date) As String
     If Minute(t) = 0 Then ClockText = Format$(t, "h AM/PM") Else ClockText = Format$(t, "h:nn AM/PM")
 End Function
 
-' Lower case, one kind of dash, "to" / "until" / "between ... and" as dashes,
-' and commas between separate times ("or", "and", ";", new lines).
+' Lower case, one kind of dash and apostrophe, "to" / "until" / "between
+' ... and" as dashes, and commas between separate times ("or", "and",
+' "but", ";", new lines, sentences).
 Private Function NormalizeTimes(ByVal s As String) As String
-    Dim p As Long, q As Long
+    Dim p As Long, q As Long, v As Variant
     s = " " & LCase$(s) & " "
     s = Replace(s, ChrW$(8211), "-")
     s = Replace(s, ChrW$(8212), "-")
+    s = Replace(s, ChrW$(8217), "'")
+    s = Replace(s, ChrW$(160), " ")
     s = Replace(s, vbCr, ",")
     s = Replace(s, vbLf, ",")
     s = Replace(s, vbTab, " ")
@@ -2936,12 +3098,37 @@ Private Function NormalizeTimes(ByVal s As String) As String
     s = Replace(s, "p.m.", "pm")
     s = Replace(s, "a.m", "am")
     s = Replace(s, "p.m", "pm")
-    s = Replace(s, "afternoon", "#aft#")            ' so "noon" below doesn't hit it
+    For Each v In Array("mon", "tue", "tues", "wed", "thu", "thur", "thurs", "fri", "sat", "sun", "jan", "feb", _
+                        "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec")
+        s = Replace(s, " " & v & ".", " " & v & " ")       ' "Dec. 1", "Tue. 2pm"
+    Next
+    s = Replace(s, ". ", ", ")
+    s = Replace(s, "? ", ", ")
+    s = Replace(s, "?", " ")
+    s = Replace(s, "! ", ", ")
+    s = Replace(s, " / ", ",")                              ' "2pm ET / 11am PT"
+    s = Replace(s, "(", ",")
+    s = Replace(s, ")", ",")
+    s = Replace(s, "@", " at ")
+    s = Replace(s, "by the way", " ")
+    s = Replace(s, "good morning", " ")
+    s = Replace(s, "good afternoon", " ")
+    s = Replace(s, "good evening", " ")
+    If mStrict Then
+        s = Replace(s, "this morning", " ")                 ' in an email, usually already past
+    Else
+        s = Replace(s, "this morning", "today morning")
+    End If
+    s = Replace(s, "this afternoon", "today afternoon")
+    s = Replace(s, "this evening", "today evening")
+    s = Replace(s, "tonight", "today evening")
+    s = Replace(s, "afternoon", "#aft#")                    ' so "noon" below doesn't hit it
     s = Replace(s, "noon", "12pm")
     s = Replace(s, "midday", "12pm")
     s = Replace(s, "#aft#", "afternoon")
     s = Replace(s, " to ", " - ")
     s = Replace(s, " till ", " - ")
+    s = Replace(s, " til ", " - ")
     s = Replace(s, " until ", " - ")
     s = Replace(s, " thru ", " - ")
     s = Replace(s, " through ", " - ")
@@ -2955,66 +3142,95 @@ Private Function NormalizeTimes(ByVal s As String) As String
     Loop
     s = Replace(s, " or ", ",")
     s = Replace(s, " and ", ",")
+    s = Replace(s, " but ", ",")
     s = Replace(s, " & ", ",")
     NormalizeTimes = s
 End Function
 
-' One part of what was typed: its days (if any) and its times (if any).
-' Words it doesn't know are skipped. False if it has neither days nor times.
+' One part of what was written: its days (if any) and its times (if any).
+' Words it doesn't know are skipped. False if it has neither days nor times
+' - or, in an email, if it says someone can't make it ("can't do tue 2-4").
 Private Function ParsePiece(ByVal pc As String, ByVal days As Collection, ByRef hasTime As Boolean, _
-                            ByRef sMin As Long, ByRef eMin As Long, ByRef zone As String) As Boolean
+                            ByRef sMin As Long, ByRef eMin As Long, ByRef zone As String, _
+                            ByRef one As Boolean) As Boolean
     Dim toks() As String, i As Long, t As String, wd As Long, nxt As Boolean, dt As Date
     Dim tm(1 To 4) As Long, mer(1 To 4) As Long, nT As Long, aft As Boolean, bef As Boolean
-    Dim part As String, m As Long, mr As Long, mo As Long, z As String, dy As Long
+    Dim part As String, m As Long, mr As Long, mo As Long, z As String, dy As Long, k As Long
+    Dim wds As Collection, dates As Collection, nextWeek As Boolean, v As Variant, lastWd As Long
 
     hasTime = False
+    one = False
     zone = ""
-    pc = Replace(pc, "-", " - ")
-    Do While InStr(pc, "  ") > 0
-        pc = Replace(pc, "  ", " ")
-    Loop
-    toks = Split(Trim$(pc), " ")
+    Set wds = New Collection
+    Set dates = New Collection
+    toks = Split(Squeeze(Replace(pc, "-", " - ")), " ")
+    For i = 0 To UBound(toks)
+        toks(i) = StripEdges(toks(i))
+        If mStrict Then
+            If NegativeWord(toks(i)) Then Exit Function
+        End If
+    Next
     i = 0
     Do While i <= UBound(toks)
         t = toks(i)
         z = ZoneID(t)
         If t = "" Or t = "-" Then
-            ' a dash just joins two times
+            ' a dash just joins two times (or two days)
         ElseIf t = "next" Then
             nxt = True
-        ElseIf DayWord(t, wd) Then
-            days.Add NextDay(wd, nxt)
+        ElseIf t = "week" Then
+            If i > 0 Then
+                If toks(i - 1) = "next" Then nextWeek = True
+            End If
             nxt = False
-        ElseIf DayList(t, days) Then
+        ElseIf DayWord(t, wd) Then
+            If lastWd > 0 And i >= 2 Then                        ' "mon - wed": the days between too
+                If toks(i - 1) = "-" Then
+                    For k = lastWd + 1 To wd - 1
+                        wds.Add Array(k, nxt)
+                    Next
+                End If
+            End If
+            wds.Add Array(wd, nxt)
+            lastWd = wd
+            nxt = False
+        ElseIf DayList(t, wds) Then
             nxt = False
         ElseIf t = "today" Then
-            days.Add Date
+            dates.Add mRef
         ElseIf t = "tomorrow" Or t = "tmrw" Or t = "tmw" Or t = "tmr" Then
-            days.Add Date + 1
+            dates.Add mRef + 1
         ElseIf DateWord(t, dt) Then
-            days.Add dt
+            dates.Add dt
         ElseIf NumberThenMonth(toks, i) Then
-            days.Add MonthDay(MonthNum(toks(i + 1)), DayNum(t))      ' "26 nov"
+            dates.Add MonthDay(MonthNum(toks(i + 1)), DayNum(t))     ' "26 nov"
             i = i + 1
         ElseIf MonthNum(t) > 0 And i < UBound(toks) Then
             dy = DayNum(toks(i + 1))                             ' "nov 26"
             If dy > 0 Then
-                days.Add MonthDay(MonthNum(t), dy)
+                dates.Add MonthDay(MonthNum(t), dy)
                 i = i + 1
             End If
         ElseIf z <> "" Then
-            zone = z
+            If zone = "" Then zone = z                           ' the first one counts
         ElseIf t = "after" Or t = "from" Then
-            If t = "after" Then aft = True
-        ElseIf t = "before" Or t = "by" Then
+            aft = True                                           ' "from 2" (a range wins: "from 2 - 4")
+        ElseIf t = "before" Or (t = "by" And Not mStrict) Then
             bef = True
         ElseIf t = "am" Or t = "pm" Then
             If nT > 0 Then mer(nT) = IIf(t = "am", 1, 2)
+        ElseIf IsYear(t) Then
+            ' "december 1st, 2026": a year, not a time
         ElseIf Clock(t, m, mr) Then
-            If nT < 4 Then
-                nT = nT + 1
-                tm(nT) = m
-                mer(nT) = mr
+            If Not mStrict Or TimeLike(toks, i) Then
+                If nT = 0 And i > 0 Then
+                    If toks(i - 1) = "-" Then bef = True             ' "until 5" (a dash by now)
+                End If
+                If nT < 4 Then
+                    nT = nT + 1
+                    tm(nT) = m
+                    mer(nT) = mr
+                End If
             End If
         ElseIf t = "morning" Or t = "mornings" Then
             part = "morning"
@@ -3022,16 +3238,29 @@ Private Function ParsePiece(ByVal pc As String, ByVal days As Collection, ByRef 
             part = "afternoon"
         ElseIf t = "evening" Or t = "evenings" Or t = "eod" Then
             part = "evening"
-        ElseIf t = "anytime" Or t = "all" Or t = "any" Or t = "whenever" Then
+        ElseIf t = "anytime" Or (t = "whenever" And Not mStrict) Then
             part = "all"
+        ElseIf (t = "all" Or t = "any") And i < UBound(toks) Then
+            If (t = "all" And toks(i + 1) = "day") Or (t = "any" And toks(i + 1) = "time") Then part = "all"
         ElseIf DayNum(t) > 0 And Right$(t, 2) Like "[a-z][a-z]" Then
             mo = 0                                               ' "the 26th", "26th nov"
             If i < UBound(toks) Then mo = MonthNum(toks(i + 1))
-            days.Add MonthDay(mo, DayNum(t))
+            dates.Add MonthDay(mo, DayNum(t))
             If mo > 0 Then i = i + 1
         End If
         i = i + 1
     Loop
+
+    ' A date written out wins over a weekday next to it ("tue 12/1").
+    If dates.Count > 0 Then
+        For Each v In dates
+            days.Add v
+        Next
+    Else
+        For Each v In wds
+            days.Add NextDay(CLng(v(0)), CBool(v(1)) Or nextWeek)
+        Next
+    End If
 
     If nT >= 2 Then
         FixRange tm(1), mer(1), tm(2), mer(2), sMin, eMin
@@ -3050,6 +3279,7 @@ Private Function ParsePiece(ByVal pc As String, ByVal days As Collection, ByRef 
         sMin = Guess(tm(1), mer(1))                         ' a meeting starting then
         eMin = sMin + mLen
         hasTime = True
+        one = True
     ElseIf part <> "" Then
         Select Case part
             Case "morning": sMin = mHourFrom: eMin = 12 * 60
@@ -3061,6 +3291,112 @@ Private Function ParsePiece(ByVal pc As String, ByVal days As Collection, ByRef 
         hasTime = True
     End If
     ParsePiece = hasTime Or days.Count > 0
+End Function
+
+' Reading an email, a number is a time only when it looks like one: "2pm",
+' "2:30", a range ("2-4"), or after a day or a word like "at" ("tue 10",
+' "at 3", "after 2"). "3 people", "2-3 weeks" and "212-555-0100" aren't.
+Private Function TimeLike(toks() As String, ByVal i As Long) As Boolean
+    Dim t As String, m As Long, mr As Long, nx As String, pv As String, wd As Long, dt As Date, u As Long
+    t = toks(i)
+    If Not Clock(t, m, mr) Then Exit Function
+    If mr <> 0 Or InStr(t, ":") > 0 Or InStr(t, ".") > 0 Then
+        TimeLike = True                                         ' 2pm, 2:30, 2.30
+        Exit Function
+    End If
+    If Len(t) > 2 Or m > 12 * 60 Then Exit Function             ' 1430, 212, 13: numbers, not times
+    If i < UBound(toks) Then nx = toks(i + 1)
+    If i > 0 Then pv = toks(i - 1)
+    u = i + 1                                                   ' what comes after the number (or range)
+    If nx = "-" Then
+        If i + 2 > UBound(toks) Then Exit Function
+        If Not Clock(toks(i + 2), m, mr) Then Exit Function     ' "5 - 10%"
+        u = i + 3
+    End If
+    If u <= UBound(toks) Then
+        If UnitWord(toks(u)) Then Exit Function                 ' "2 - 3 weeks"
+    End If
+    Select Case nx
+        Case "am", "pm", "-", "o'clock", "oclock", "ish"
+            TimeLike = True
+    End Select
+    If ZoneID(nx) <> "" Then TimeLike = True
+    Select Case pv
+        Case "-", "at", "after", "before", "from", "around", "about", "til", "till", "until", "between", "approx"
+            TimeLike = True
+        Case Else
+            If DayWord(pv, wd) Or pv = "today" Or pv = "tomorrow" Or DateWord(pv, dt) Then TimeLike = True
+    End Select
+End Function
+
+Private Function UnitWord(ByVal t As String) As Boolean
+    Select Case t
+        Case "week", "weeks", "wk", "wks", "day", "days", "month", "months", "year", "years", "yr", "yrs", _
+             "hour", "hours", "hr", "hrs", "min", "mins", "minute", "minutes", "people", "person", "page", _
+             "pages", "times", "x", "%", "percent", "pct", "bps", "mm", "bn", "m", "k", "of", "slides", "calls"
+            UnitWord = True
+    End Select
+End Function
+
+' Words that, in an email, mean a time isn't one to suggest: someone can't
+' make it ("I can't do Tue 2-4"), or it's a deadline ("send it by Tue 5pm").
+Private Function NegativeWord(ByVal t As String) As Boolean
+    Select Case t
+        Case "not", "can't", "cant", "cannot", "won't", "wont", "doesn't", "doesnt", "don't", "dont", _
+             "isn't", "isnt", "unavailable", "busy", "booked", "traveling", "travelling", "ooo", "pto", _
+             "conflict", "by", "due", "deadline"
+            NegativeWord = True
+    End Select
+End Function
+
+' A year such as 2026, so "december 1st, 2026" isn't read as 8:26 PM.
+Private Function IsYear(ByVal t As String) As Boolean
+    If Len(t) = 4 And AllDigits(t) Then IsYear = (Val(t) >= 1900 And Val(t) <= 2099)
+End Function
+
+' A word without the punctuation around it: "tuesday:" -> "tuesday".
+Private Function StripEdges(ByVal t As String) As String
+    Const EDGE As String = ",.;:!?()[]{}""'*<>~"
+    Do While Len(t) > 0
+        If InStr(EDGE, Left$(t, 1)) = 0 Then Exit Do
+        t = Mid$(t, 2)
+    Loop
+    Do While Len(t) > 0
+        If InStr(EDGE, Right$(t, 1)) = 0 Then Exit Do
+        t = Left$(t, Len(t) - 1)
+    Loop
+    StripEdges = t
+End Function
+
+' One space between words, none at the ends.
+Private Function Squeeze(ByVal s As String) As String
+    Do While InStr(s, "  ") > 0
+        s = Replace(s, "  ", " ")
+    Loop
+    Squeeze = Trim$(s)
+End Function
+
+' True if this part ends with a weekday ("... tuesday").
+Private Function EndsWithWeekday(ByVal p As String) As Boolean
+    Dim toks() As String, wd As Long
+    p = Squeeze(Replace(p, "-", " - "))
+    If p = "" Then Exit Function
+    toks = Split(p, " ")
+    EndsWithWeekday = DayWord(StripEdges(toks(UBound(toks))), wd)
+End Function
+
+' True if this part starts with a date ("12/1", "december 1st", "1 dec").
+Private Function StartsWithDate(ByVal p As String) As Boolean
+    Dim toks() As String, t As String, t2 As String, dt As Date
+    p = Squeeze(Replace(p, "-", " - "))
+    If p = "" Then Exit Function
+    toks = Split(p, " ")
+    t = StripEdges(toks(0))
+    If UBound(toks) >= 1 Then t2 = StripEdges(toks(1))
+    If DateWord(t, dt) Then StartsWithDate = True
+    If MonthNum(t) > 0 And DayNum(t2) > 0 Then StartsWithDate = True
+    If DayNum(t) > 0 And MonthNum(t2) > 0 Then StartsWithDate = True
+    If t = "the" And DayNum(t2) > 0 Then StartsWithDate = True
 End Function
 
 ' Minutes from midnight for a time as typed ("2", "2pm", "2:30", "14:00",
@@ -3177,8 +3513,8 @@ Private Function DayWord(ByVal t As String, ByRef wd As Long) As Boolean
     DayWord = True
 End Function
 
-' "tue/wed/thu": each of those days.
-Private Function DayList(ByVal t As String, ByVal days As Collection) As Boolean
+' "tue/wed/thu": each of those days (as Array(weekday, next week)).
+Private Function DayList(ByVal t As String, ByVal wds As Collection) As Boolean
     Dim parts() As String, i As Long, wd As Long
     If InStr(t, "/") = 0 Then Exit Function
     parts = Split(t, "/")
@@ -3186,17 +3522,18 @@ Private Function DayList(ByVal t As String, ByVal days As Collection) As Boolean
         If Not DayWord(parts(i), wd) Then Exit Function
     Next
     For i = 0 To UBound(parts)
-        If DayWord(parts(i), wd) Then days.Add NextDay(wd, False)
+        If DayWord(parts(i), wd) Then wds.Add Array(wd, False)
     Next
     DayList = True
 End Function
 
-' The next such day, today included; "next" skips this week.
+' The next such day from mRef (today, or an email's date), that day itself
+' included; "next" skips that week.
 Private Function NextDay(ByVal wd As Long, ByVal nextWeek As Boolean) As Date
     Dim d As Date
-    d = Date + ((wd - Weekday(Date, vbMonday) + 7) Mod 7)
+    d = mRef + ((wd - Weekday(mRef, vbMonday) + 7) Mod 7)
     If nextWeek Then
-        If d <= Date + (7 - Weekday(Date, vbMonday)) Then d = d + 7
+        If d <= mRef + (7 - Weekday(mRef, vbMonday)) Then d = d + 7
     End If
     NextDay = d
 End Function
@@ -3222,16 +3559,16 @@ Private Function DateWord(ByVal t As String, ByRef d As Date) As Boolean
     DateWord = (Day(d) = dy)
 End Function
 
-' Day mo/dy this year - or next year if that's well past. mo = 0: this month
-' (or next month if that day has gone).
+' Day mo/dy in mRef's year - or the next year if that's well past. mo = 0:
+' that month (or the next, if that day has gone).
 Private Function MonthDay(ByVal mo As Long, ByVal dy As Long) As Date
     Dim d As Date
     If mo = 0 Then
-        d = DateSerial(Year(Date), Month(Date), dy)
-        If d < Date Then d = DateSerial(Year(Date), Month(Date) + 1, dy)
+        d = DateSerial(Year(mRef), Month(mRef), dy)
+        If d < mRef Then d = DateSerial(Year(mRef), Month(mRef) + 1, dy)
     Else
-        d = DateSerial(Year(Date), mo, dy)
-        If d < Date - 60 Then d = DateSerial(Year(Date) + 1, mo, dy)
+        d = DateSerial(Year(mRef), mo, dy)
+        If d < mRef - 60 Then d = DateSerial(Year(mRef) + 1, mo, dy)
     End If
     MonthDay = d
 End Function
@@ -3301,16 +3638,13 @@ Private Function ToLocal(ByVal t As Date, ByVal zone As String, ByRef converted 
 Done:
 End Function
 
-' The Hours box: "8am-6pm", "8-6", "7:30-19". False if it isn't a time range.
+' The hours, as in FT_HOURS: "8am-6pm", "8-6", "7:30-19". False if it isn't
+' a time range.
 Private Function ParseHours(ByVal typed As String, ByRef fromMin As Long, ByRef toMin As Long) As Boolean
     Dim toks() As String, i As Long, tm(1 To 2) As Long, mer(1 To 2) As Long, n As Long
     Dim m As Long, mr As Long, s As String
     s = Replace(NormalizeTimes(typed), ",", " ")
-    s = Replace(s, "-", " - ")
-    Do While InStr(s, "  ") > 0
-        s = Replace(s, "  ", " ")
-    Loop
-    toks = Split(Trim$(s), " ")
+    toks = Split(Squeeze(Replace(s, "-", " - ")), " ")
     For i = 0 To UBound(toks)
         If toks(i) = "am" Or toks(i) = "pm" Then
             If n > 0 Then mer(n) = IIf(toks(i) = "am", 1, 2)
@@ -3325,4 +3659,349 @@ Private Function ParseHours(ByVal typed As String, ByRef fromMin As Long, ByRef 
     If n < 2 Then Exit Function
     FixRange tm(1), mer(1), tm(2), mer(2), fromMin, toMin
     ParseHours = (toMin > fromMin)
+End Function
+
+'------------------------------------------------------------------------------
+' Times suggested in the chain
+'------------------------------------------------------------------------------
+
+' Looks through the chain's newest emails, newest first, for times someone
+' suggested - "Could you do Tue 2-4 or Wed morning?" - and puts the times of
+' the first one that has any still to come in the Their times box, ticked.
+' "Tuesday" and "tomorrow" count from the day each email was sent.
+Private Sub FindChainTimes(ByVal mails As Collection)
+    Dim its() As Object, sent() As Date, used() As Boolean, n As Long, i As Long, j As Long
+    Dim best As Long, k As Long, cnt As Long, fN As Long, b As Variant, txt As String, info As String
+    Dim ws() As Date, we() As Date, fS() As Date, fE() As Date, fOne() As Boolean
+    If mails Is Nothing Then Exit Sub
+    If mails.Count = 0 Then Exit Sub
+    mScanned = True
+    On Error GoTo Done
+    n = mails.Count
+    ReDim its(1 To n)
+    ReDim sent(1 To n)
+    ReDim used(1 To n)
+    For i = 1 To n
+        Set its(i) = mails(i)
+        sent(i) = MailDate(its(i))
+        If sent(i) > mScanNewest Then mScanNewest = sent(i)
+    Next
+    For j = 1 To n
+        best = 0                                        ' the newest email not looked at yet
+        For i = 1 To n
+            If Not used(i) Then
+                If best = 0 Then
+                    best = i
+                ElseIf sent(i) > sent(best) Then
+                    best = i
+                End If
+            End If
+        Next
+        used(best) = True
+        txt = ""
+        On Error Resume Next
+        txt = its(best).Body
+        On Error GoTo Done
+        If txt <> "" And CDbl(sent(best)) > 0 Then
+            mStrict = True
+            mRef = Int(sent(best))
+            fN = 0
+            ReDim fS(1 To 64)
+            ReDim fE(1 To 64)
+            ReDim fOne(1 To 64)
+            For Each b In TimeBits(NewPart(txt))
+                cnt = ParseTimes(CStr(b), ws, we, info, sent(best), True)
+                For k = 1 To cnt
+                    ' Still to come, and within a day.
+                    If we(k) > Now And Int(we(k) - 1 / 86400#) = Int(ws(k)) And fN < 64 Then
+                        fN = fN + 1
+                        fS(fN) = ws(k)
+                        fE(fN) = we(k)
+                        fOne(fN) = mOne(k)
+                    End If
+                Next
+            Next
+            If fN > 0 Then
+                mFoundText = WindowsText(fS, fE, fOne, fN)
+                mFoundFrom = "found in " & SenderWord(its(best)) & " email of " & Format$(sent(best), "ddd m/d")
+                mIgnore = True
+                txtTheir.Text = mFoundText
+                chkTheir.Value = True
+                mIgnore = False
+                NVS_Log "Find a Time: " & fN & " times found in the chain"
+                Exit For
+            End If
+        End If
+    Next
+Done:
+    mIgnore = False
+    mStrict = False
+    mRef = Date
+End Sub
+
+' The newest of these emails' dates (0 if there are none).
+Private Function NewestMail(ByVal mails As Collection) As Date
+    Dim it As Object, d As Date
+    If mails Is Nothing Then Exit Function
+    For Each it In mails
+        d = MailDate(it)
+        If d > NewestMail Then NewestMail = d
+    Next
+End Function
+
+' When an email was sent (or received, if it wasn't sent); 0 if neither.
+Private Function MailDate(ByVal it As Object) As Date
+    On Error Resume Next
+    MailDate = it.SentOn
+    If CDbl(MailDate) = 0 Or Year(MailDate) > 4000 Then MailDate = it.ReceivedTime
+    If Year(MailDate) > 4000 Then MailDate = 0
+End Function
+
+' "Jane Smith's", or "your" for an email you sent.
+Private Function SenderWord(ByVal it As Object) As String
+    Dim nm As String, addr As String
+    On Error Resume Next
+    nm = it.SenderName
+    addr = NVS_AddressOf(it.Sender)
+    If addr <> "" Then
+        If NVS_IsMe(addr) Then nm = MyName()
+    End If
+    If nm = "" Then
+        SenderWord = "an"
+    ElseIf StrComp(nm, MyName(), vbTextCompare) = 0 Then
+        SenderWord = "your"
+    Else
+        SenderWord = nm & "'s"
+    End If
+End Function
+
+' The new part of an email: what's above the email it replies to or
+' forwards, without lines quoted with ">".
+Private Function NewPart(ByVal body As String) As String
+    Dim lines() As String, i As Long, out As String
+    body = Replace(Replace(body, vbCrLf, vbLf), vbCr, vbLf)
+    lines = Split(body, vbLf)
+    For i = 0 To UBound(lines)
+        If QuoteStarts(lines, i) Then Exit For
+        If Left$(Trim$(lines(i)), 1) <> ">" Then out = out & lines(i) & vbLf
+    Next
+    NewPart = out
+End Function
+
+' True if line i starts the email being replied to or forwarded (or a
+' signature: "--").
+Private Function QuoteStarts(lines() As String, ByVal i As Long) As Boolean
+    Dim j As Long, t As String, u As String
+    t = LCase$(Trim$(Replace(lines(i), ChrW$(160), " ")))
+    If Left$(t, 5) = "from:" Then
+        For j = i + 1 To i + 6
+            If j > UBound(lines) Then Exit For
+            u = LCase$(Trim$(lines(j)))
+            If Left$(u, 5) = "sent:" Or Left$(u, 5) = "date:" Then
+                QuoteStarts = True
+                Exit Function
+            End If
+        Next
+    End If
+    If Left$(t, 3) = "---" And (InStr(t, "original message") > 0 Or InStr(t, "forwarded message") > 0) Then QuoteStarts = True
+    If Left$(t, 10) = "__________" Then QuoteStarts = True
+    If Left$(t, 24) = "begin forwarded message:" Then QuoteStarts = True
+    If t = "--" Then QuoteStarts = True
+    If Left$(t, 3) = "on " Then
+        If Right$(t, 6) = "wrote:" Then QuoteStarts = True
+        If i < UBound(lines) Then
+            If Right$(LCase$(Trim$(lines(i + 1))), 6) = "wrote:" Then QuoteStarts = True
+        End If
+    End If
+End Function
+
+' The parts of an email that give days and times: each sentence that has
+' both ("Could you do Tue 2-4?"), and a short line with a day followed by
+' short lines of times:
+'     Tuesday, December 1st
+'     - 2:00-3:00pm
+'     - 4:00-5:00pm
+Private Function TimeBits(ByVal txt As String) As Collection
+    Dim lines() As String, i As Long, k As Long, ln As String, hd As Boolean, ht As Boolean, w As Long
+    Dim head As String, items As String, sents() As String, isShort As Boolean
+    Set TimeBits = New Collection
+    lines = Split(txt, vbLf)
+    For i = 0 To UBound(lines)
+        ln = CleanLine(lines(i))
+        If ln <> "" Then
+            LineFacts ln, hd, ht, w
+            If ht And Not hd And w <= 10 And head <> "" Then
+                items = items & ", " & ln                       ' a time under a day
+            Else
+                If head <> "" And items <> "" Then TimeBits.Add head & items
+                head = ""
+                items = ""
+                isShort = (w <= 8)
+                If hd And ht Then
+                    sents = Split(Sentences(ln), "|")
+                    For k = 0 To UBound(sents)
+                        LineFacts sents(k), hd, ht, w
+                        If hd And ht Then TimeBits.Add sents(k)
+                        If hd And isShort Then head = sents(k)    ' "Tuesday: 2-3pm" - more times may follow
+                    Next
+                ElseIf hd And isShort Then
+                    head = ln                                   ' "Tuesday, December 1st" - times follow
+                End If
+            End If
+        End If
+    Next
+    If head <> "" And items <> "" Then TimeBits.Add head & items
+End Function
+
+' A line of an email in lower case, without its bullet or numbering, or a
+' greeting such as "Morning all,".
+Private Function CleanLine(ByVal ln As String) As String
+    Dim c As Long, g As Variant, rest As String
+    ln = LCase$(Trim$(Replace(Replace(ln, vbTab, " "), ChrW$(160), " ")))
+    ln = Replace(Replace(ln, "a.m.", "am"), "p.m.", "pm")
+    Do While Len(ln) > 0
+        c = AscW(Left$(ln, 1)) And &HFFFF&
+        Select Case c
+            Case 42, 45, 62, 167, 183, 216, 8211, 8212, 8226, 8227, 8259, 9632, 9642, 9643, 9675, 9679, _
+                 9702, 10003, 10146, 10148, 61607, 61623, 61656
+                ln = Trim$(Mid$(ln, 2))                         ' a bullet
+            Case Else
+                Exit Do
+        End Select
+    Loop
+    If ln Like "o *" Then ln = Trim$(Mid$(ln, 2))                ' Outlook's second-level bullet
+    If ln Like "#[.)] *" Then ln = Trim$(Mid$(ln, 3))            ' "1. ", "2) "
+    If ln Like "##[.)] *" Then ln = Trim$(Mid$(ln, 4))
+    If InStr(ln, "office hours") > 0 Or InStr(ln, "business hours") > 0 Or InStr(ln, "opening hours") > 0 Then
+        ln = ""                                                 ' a signature's hours, not a suggestion
+    End If
+    For Each g In Array("morning", "afternoon", "evening")
+        If Left$(ln, Len(g)) = g Then
+            rest = Mid$(ln, Len(g) + 1)
+            If rest = "" Or rest Like "[,!.]*" Or rest Like " -*" Or rest Like " all*" Or rest Like " team*" Or _
+               rest Like " everyone*" Or rest Like " folks*" Or rest Like " guys*" Then ln = Trim$(Mid$(rest, 2))
+        End If
+    Next
+    CleanLine = ln
+End Function
+
+' The sentences of a line, separated by "|".
+Private Function Sentences(ByVal s As String) As String
+    Dim v As Variant
+    s = Replace(s, "|", " ")
+    For Each v In Array("mon", "tue", "tues", "wed", "thu", "thur", "thurs", "fri", "jan", "feb", "mar", "apr", _
+                        "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec")
+        s = Replace(s, " " & v & ". ", " " & v & " ")      ' "Dec. 1" isn't the end of a sentence
+    Next
+    s = Replace(s, ". ", "|")
+    s = Replace(s, "? ", "|")
+    s = Replace(s, "! ", "|")
+    s = Replace(s, ";", "|")
+    Sentences = s
+End Function
+
+' Whether a line (or sentence) of an email has a day ("tue", "12/1", "dec
+' 1st", "tomorrow") and a time ("2pm", "2-4", "after 3", "morning"), and how
+' many words it has.
+Private Sub LineFacts(ByVal ln As String, ByRef hasDay As Boolean, ByRef hasTime As Boolean, ByRef words As Long)
+    Dim toks() As String, i As Long, t As String, nx As String, wd As Long, dt As Date, s As String
+    Dim c As Collection
+    hasDay = False
+    hasTime = False
+    words = 0
+    s = Squeeze(Replace(Replace(NormalizeTimes(ln), ",", " "), "-", " - "))
+    If s = "" Then Exit Sub
+    toks = Split(s, " ")
+    For i = 0 To UBound(toks)
+        toks(i) = StripEdges(toks(i))
+    Next
+    Set c = New Collection
+    For i = 0 To UBound(toks)
+        t = toks(i)
+        nx = ""
+        If i < UBound(toks) Then nx = toks(i + 1)
+        If t <> "" And t <> "-" Then words = words + 1
+        If DayWord(t, wd) Or DayList(t, c) Or DateWord(t, dt) Then hasDay = True
+        If t = "today" Or t = "tomorrow" Or t = "tmrw" Or t = "tmw" Then hasDay = True
+        If MonthNum(t) > 0 And DayNum(nx) > 0 Then hasDay = True
+        If DayNum(t) > 0 And MonthNum(nx) > 0 Then hasDay = True
+        If i > 0 Then
+            If toks(i - 1) = "the" And DayNum(t) > 0 And Right$(t, 2) Like "[a-z][a-z]" Then hasDay = True
+        End If
+        If Not IsYear(t) Then
+            If TimeLike(toks, i) Then hasTime = True
+        End If
+        Select Case t
+            Case "morning", "mornings", "afternoon", "afternoons", "evening", "evenings", "anytime", "eod"
+                hasTime = True
+            Case "all"
+                If nx = "day" Then hasTime = True
+            Case "any"
+                If nx = "time" Then hasTime = True
+        End Select
+    Next
+End Sub
+
+' Times as they'd be typed, a day at a time, in time order:
+' "Tue 12/1 2-4pm, 5pm, Wed 12/2 9am-12pm". one(k): window k was a time on
+' its own ("at 5"), so it's written that way and lasts as long as the meeting.
+Private Function WindowsText(ws() As Date, we() As Date, one() As Boolean, ByVal n As Long) As String
+    Dim i As Long, j As Long, m As Long, t As Date, u As Date, lastDay As Date, s As String, joined As Boolean
+    Dim o As Boolean
+    For i = 2 To n                                      ' in time order ...
+        t = ws(i)
+        u = we(i)
+        o = one(i)
+        j = i - 1
+        Do While j >= 1
+            If ws(j) <= t Then Exit Do
+            ws(j + 1) = ws(j)
+            we(j + 1) = we(j)
+            one(j + 1) = one(j)
+            j = j - 1
+        Loop
+        ws(j + 1) = t
+        we(j + 1) = u
+        one(j + 1) = o
+    Next
+    For i = 1 To n                                      ' ... and overlapping ones joined
+        joined = False
+        If m > 0 Then
+            If ws(i) < we(m) Then
+                If we(i) > we(m) Then we(m) = we(i)
+                one(m) = False
+                joined = True
+            End If
+        End If
+        If Not joined Then
+            m = m + 1
+            ws(m) = ws(i)
+            we(m) = we(i)
+            one(m) = one(i)
+        End If
+    Next
+    For i = 1 To m
+        If Int(ws(i)) <> lastDay Then
+            If s <> "" Then s = s & ", "
+            s = s & Choose(Weekday(ws(i)), "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat") & " " & _
+                Month(ws(i)) & "/" & Day(ws(i)) & " "
+            lastDay = Int(ws(i))
+        Else
+            s = s & ", "
+        End If
+        If one(i) Then
+            s = s & Clock12(ws(i), True)
+        ElseIf (Hour(ws(i)) < 12) = (Hour(we(i)) < 12) Then
+            s = s & Clock12(ws(i), False) & "-" & Clock12(we(i), True)
+        Else
+            s = s & Clock12(ws(i), True) & "-" & Clock12(we(i), True)
+        End If
+    Next
+    WindowsText = s
+End Function
+
+' "2pm", "2:30pm" - or, without am / pm, "2", "2:30".
+Private Function Clock12(ByVal t As Date, ByVal withAmPm As Boolean) As String
+    Clock12 = LCase$(Replace(ClockText(t), " ", ""))
+    If Not withAmPm Then Clock12 = Left$(Clock12, Len(Clock12) - 2)
 End Function

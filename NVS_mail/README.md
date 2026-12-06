@@ -14,7 +14,7 @@
 | **Rename Attachments** (`NVS_RenameAttachments`) | One window listing every attachment on the email you're writing. Rename any of them, and the extensions are kept. |
 | **Meeting with Chain** (`NVS_ScheduleMeetingWithChain`) | Opens a **new** meeting invite with everyone on the chain. It isn't "Reply with Meeting", so the invite doesn't land in the chain. |
 | **Search** (`NVS_Search`) | Finds emails in every folder as you type, newest first, without relying on Windows' search index. Optional, in file 4. |
-| **Find a Time** (`NVS_FindTime`) | When everyone on the chain is free, day by day, and the meeting invite for the time you pick. Only people inside your firm are shown, since theirs are the calendars Outlook can see. Add people by typing their name, paste in times someone sent you ("tue 2-4, wed 10-11 ET") to see which work, or copy your free times into a reply. Works entirely from the keyboard. Optional, in file 5. |
+| **Find a Time** (`NVS_FindTime`) | When everyone on the chain is free, day by day, and the meeting invite for the time you pick. Only people inside your firm are shown, since theirs are the calendars Outlook can see. If someone on the chain suggested times ("Could you do Tue 2-4?"), it finds them and shows which work. Add people by typing their name, or copy your free times into a reply. Works entirely from the keyboard. Optional, in file 5. |
 | **Ribbon shortcuts** (`NVS_SetRibbonShortcuts`) | Run once: **Alt, X** opens your NVS_mail tab, and one more key presses a button (F File to Chain, M Move, U Undo, S Save, E Search...) instead of Outlook's Y1, Y2... |
 
 Extras: `NVS_RemoveFolderColor`, `NVS_RecolorSelected`, `NVS_RecolorInbox` and `NVS_ApplyRowColorsToView` (see [Colors](#3-color-coding)).
@@ -145,7 +145,9 @@ Replace the code in each place: click in its code window, **Ctrl+A**, **Delete**
 2. Choose **Tools > References** and untick **UIAutomationClient** (only Transcribe Call used it).
 3. Take the Transcribe Call button off your ribbon or Quick Access Toolbar.
 
-**Coming from the previous version:** replace file 5 (Find a Time), which is new and simpler, and file 4 (Search) if you use it. File 1 only changed in a comment, so it doesn't need pasting again.
+**Coming from the version where Find a Time already had "When everyone's free":** replace files 1 and 5. File 1 now hands Find a Time the chain's newest emails, so it can find the times in them.
+
+**Coming from the version with the grid in Find a Time:** replace files 1 and 5, plus file 4 (Search) if you use it.
 
 The Search window is now file 4 (`4_NVS_mail_Search.txt`) and Find a Time is file 5 (`5_NVS_mail_FindTime.txt`). Only the file names changed; the forms keep their names, so a Search or Find a Time form you've already added doesn't need redoing because of that.
 
@@ -359,7 +361,7 @@ The Search window has its own settings at the top of file 4:
 
 1. Select (or open) an email in the chain and press **Alt, X, A**.
 2. On the left are the chain's people from inside your firm, and their calendars are read. You're always included. People only ever on Cc are **optional** (`NVS_CC_AS_OPTIONAL`): they're invited, but the times don't wait for them.
-3. On the right, **When everyone's free** lists each weekday of the next two weeks with the stretches when everyone needed is free for the whole meeting, between 8 AM and 6 PM. The first one is selected.
+3. On the right, **When everyone's free** lists each weekday of the next two weeks with the stretches when everyone needed is free for the whole meeting, between 8 AM and 6 PM. The first one is selected. If someone on the chain suggested times, you see those instead (see below).
 4. **Up** / **Down** pick a time, and **Enter** opens the invite with everyone on it, the chain's subject, and that time and length.
 
 The line at the bottom always says what Enter will do, such as *Enter: invite for Tue 11/24, 2 - 2:30 PM*. The meeting starts at the beginning of the free stretch, on the hour or half hour. **Left** / **Right** move it 15 minutes at a time, and **Page Up** / **Page Down** jump a day. Next to each person is what they're doing at that time: free, busy, tentative or away (out of office).
@@ -370,7 +372,24 @@ The line at the bottom always says what Enter will do, such as *Enter: invite fo
 
 **Adding people:** just type a name. Wherever you are in the window, typing a letter starts it. Suggestions come from people you've emailed recently, the ones you email most first. **Down** / **Up** pick one; **Enter** adds them, **Shift+Enter** as optional. Anyone else is looked up in the address book as you'd type them in an email ("Smith, Jane", an alias, or an email address). **Ctrl+K** opens the address book itself, with Required and Optional boxes.
 
-**Someone sent the times that work for them?** Press **Alt+T** and type or paste them the way they wrote them. The line under the box shows how they were read, in your time. The list then shows just those times, each one marked **works** or with who's busy then, such as *2 - 3 PM  works* and *3 - 4 PM  Jane busy*. Clear the box to see every free time again.
+**Times suggested in the chain.** When Find a Time opens, it reads the chain's newest emails, newest first, for days and times someone suggested, such as "Could you do Tue 2-4 or Wed morning?". If it finds any that are still to come, it:
+
+* puts them in the **Their times** box, written out with their dates (`Tue 12/1 2-4pm, Wed 12/2 8am-12pm`);
+* ticks **Use their times**, and says next to it whose email they came from;
+* shows just those times in the list, each one marked **works** or with who's busy then, such as *2 - 3 PM  works* and *3 - 4 PM  Jane busy*.
+
+**Alt+U** (or a click) unticks **Use their times**, and the list goes back to every free time; tick it again to come back. To change the times, or paste in ones you got some other way, press **Alt+T**. Typing in the box ticks it, and clearing the box unticks it.
+
+What it looks for in an email:
+
+* A day and a time together: `Tue 2-4`, `Wednesday at 10`, `tomorrow morning`, `Thursday after 3pm ET`.
+* A day on its own line with times listed under it, as in the times Find a Time copies (below).
+* Only the new part of each email. The older emails quoted below it are left out.
+* "Tuesday" and "tomorrow" count from the day the email was sent, so last week's "Friday at 2" isn't read as this Friday.
+
+It skips times someone can't do ("I can't do Tue 2-4"), deadlines ("send it by Tuesday 5pm"), and numbers that aren't times ("3 people", "2-3 weeks", phone numbers). It uses the newest email that has times, and doesn't mix in older ones. If it picks up something wrong, untick the box or fix the text. `FT_SCAN_CHAIN = False` turns this off.
+
+You can also type times in the box yourself, the way people write them:
 
 | You type | It looks at |
 |---|---|
@@ -390,10 +409,17 @@ Times without am/pm are read as working hours: 7 to 11 are mornings, 12 is noon,
 **Sending your times to someone else?** Press **Ctrl+C** in the list, or click **Copy times**. It copies the free times of the next 5 days that have any, starting from the selected day, ready to paste into your reply:
 
 ```
-Tue 11/24: 9 - 10:30 AM, 2 - 4 PM
-Wed 11/25: 8 AM - 12 PM
-(all times ET)
+Wednesday, December 9th
+
+• 1:30pm - 2:00pm
+• 4:00pm - 5:30pm
+
+Thursday, December 10th
+
+• 9:00am - 12:00pm
 ```
+
+It's plain text, so it takes on your email's font when you paste it. `FT_COPY_BULLET` picks the bullet character.
 
 **Keys**
 
@@ -405,7 +431,8 @@ Wed 11/25: 8 AM - 12 PM
 | **Ctrl+C** | Copy the free times, to paste into a reply |
 | Type a name | Add someone (see above). **Ctrl+K** opens the address book. |
 | **Alt+P** | The people. **Space** switches someone between needed and optional, **Delete** takes them off. |
-| **Alt+T** | Their times |
+| **Alt+U** | Use their times, or every free time |
+| **Alt+T** | Their times: change them, or paste in others |
 | **Alt+L** | Meeting length: **Up** / **Down**, or type minutes (`45`) or hours (`1.5h`) |
 | **Alt+O** | Also invite the people outside the firm |
 | **Alt+W** | Back to the times |
@@ -416,7 +443,7 @@ The window stays open while you work in Outlook, so you can go back to the email
 
 **Limits**
 
-* **Calendars from inside your firm only.** Someone outside it that you add by name shows *no calendar*: they're invited, but the times don't wait for them. If they sent their times, paste them into Their times.
+* **Calendars from inside your firm only.** Someone outside it that you add by name shows *no calendar*: they're invited, but the times don't wait for them. Their times from the chain are found for you; others can be pasted into Their times.
 * **Times are checked in 15-minute steps**, the way Outlook gives out free/busy.
 * **Up to a month ahead.** Outlook gives free/busy for about a month, so later times typed in Their times say *too far ahead to see calendars*.
 
@@ -432,6 +459,8 @@ Find a Time's settings are at the top of file 5:
 | `FT_INSIDE_DOMAINS` | `""` | More email domains that count as inside your firm, separated by commas, such as `"bank.com, banksecurities.com"`. |
 | `FT_INVITE_OUTSIDE` | `False` | Start with **Also invite the ... outside the firm** ticked. |
 | `FT_COPY_DAYS` | `5` | Days of free times that Ctrl+C copies. |
+| `FT_COPY_BULLET` | `8226` | The bullet before each copied time: `8226` is a round bullet, `42` is `*`, `45` is `-`. |
+| `FT_SCAN_CHAIN` | `True` | Look through the chain's newest emails for times someone suggested. |
 
 ---
 
@@ -496,6 +525,7 @@ Folder colors, save locations, recent searches and the last folder you moved mai
 * **Someone shows "no calendar" in Find a Time:** their calendar can't be read. They're outside your firm, or their calendar isn't shared. They're still invited, but the times don't wait for them. If they sent their times, paste them into **Their times**.
 * **Someone from your firm is missing from Find a Time, and is under "Also invite" instead:** their email domain isn't yours and they aren't in your firm's address book. Add the domain to `FT_INSIDE_DOMAINS`, or type their name to add them.
 * **The line under Their times says "Type a day and a time":** write it as a day and a time, like `tue 2-4`, `11/30 9-11` or `thu after 3`, with commas between separate times.
+* **Find a Time picked up the wrong times from the chain, or missed some:** untick **Use their times** (Alt+U) to see every free time, or fix the text in the box (Alt+T). It reads only the newest email that has times, and only the part above the quoted emails. To stop it looking, set `FT_SCAN_CHAIN = False` at the top of file 5.
 
 ## Uninstall
 
