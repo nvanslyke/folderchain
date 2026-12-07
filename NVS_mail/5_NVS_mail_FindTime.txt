@@ -3142,6 +3142,41 @@ Private Function Tidy(ByVal s As String) As String
     Tidy = Replace(s, vbTab, " ")
 End Function
 
+' A time zone written onto a time: "2pmct" -> "2pm ct", "14:00cet" -> "14:00
+' cet", and "2pm ct/3pm et" -> "2pm ct / 3pm et". (Lower case.)
+Private Function SplitZones(ByVal s As String) As String
+    Dim v As Variant, p As Long, z As String
+    For Each v In Array("cest", "est", "edt", "cst", "cdt", "mst", "mdt", "pst", "pdt", "gmt", "bst", "cet", _
+                        "hkt", "sgt", "jst", "et", "ct", "mt", "pt")
+        z = v
+        p = InStr(s, z)
+        Do While p > 0
+            If GluedZone(s, p, Len(z)) Then
+                s = Left$(s, p - 1) & " " & Mid$(s, p)
+                p = p + 1
+            End If
+            p = InStr(p + Len(z), s, z)
+        Loop
+        s = Replace(s, z & "/", z & " / ")
+    Next
+    SplitZones = s
+End Function
+
+' True if the zone at p (n letters long) is written onto a time: a digit, or
+' a digit and am / pm, just before it ("2pmct") - and no letter just after.
+' "5pct" isn't a time.
+Private Function GluedZone(ByVal s As String, ByVal p As Long, ByVal n As Long) As Boolean
+    Dim k As Long
+    If p + n <= Len(s) Then
+        If Mid$(s, p + n, 1) Like "[a-z]" Then Exit Function
+    End If
+    k = p - 1
+    If k >= 3 Then
+        If Mid$(s, k - 1, 2) = "am" Or Mid$(s, k - 1, 2) = "pm" Then k = k - 2
+    End If
+    If k >= 1 Then GluedZone = (Mid$(s, k, 1) Like "#")
+End Function
+
 ' Replaces each of pairs(0), pairs(2) ... with the one after it.
 Private Function ReplacePairs(ByVal s As String, ByVal pairs As Variant) As String
     Dim k As Long
@@ -3157,7 +3192,7 @@ End Function
 ' sentences). A clause after "but" or "how about" starts with "^".
 Private Function NormalizeTimes(ByVal s As String) As String
     Dim p As Long, q As Long, v As Variant
-    s = " " & Tidy(LCase$(s)) & " "
+    s = " " & SplitZones(Tidy(LCase$(s))) & " "
     s = ReplacePairs(s, Array(vbCr, ",", vbLf, ",", ";", ",", "a.m.", "am", "p.m.", "pm", "a.m", "am", "p.m", "pm"))
     For Each v In Array("mon", "tue", "tues", "wed", "thu", "thur", "thurs", "fri", "sat", "sun", "jan", "feb", _
                         "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec")
@@ -3445,8 +3480,8 @@ Private Function TimeLike(toks() As String, ByVal i As Long) As Boolean
             Exit Function
         End If
     End If
-    If Len(t) > 2 Then                                          ' 1500-2000, 1500 hrs, at 1500
-        If nx = "hrs" Or nx = "hours" Or nx = "h" Then
+    If Len(t) > 2 Then                                          ' 1500-2000, 1500 hrs, at 1500, 1400 CT
+        If nx = "hrs" Or nx = "hours" Or nx = "h" Or ZoneID(nx) <> "" Then
             TimeLike = True
         ElseIf nx = "-" Then
             If i + 2 <= UBound(toks) Then rt = toks(i + 2)
@@ -4494,14 +4529,18 @@ Private Function EndsOpen(ByVal t As String) As Boolean
     End Select
 End Function
 
-' True if a line ends with a time ("... 3pm", "... 3:00").
+' True if a line ends with a time ("... 3pm", "... 3:00", "... 3pm CT").
 Private Function EndsWithTime(ByVal t As String) As Boolean
-    Dim toks() As String, w As String, m As Long, mr As Long
-    t = Squeeze(Replace(t, "-", " - "))
+    Dim toks() As String, w As String, m As Long, mr As Long, last As Long
+    t = Squeeze(Replace(SplitZones(t), "-", " - "))
     If t = "" Then Exit Function
     toks = Split(t, " ")
-    w = StripEdges(toks(UBound(toks)))
-    If (w = "am" Or w = "pm") And UBound(toks) >= 1 Then
+    last = UBound(toks)
+    If last >= 1 Then
+        If ZoneID(StripEdges(toks(last))) <> "" Then last = last - 1     ' "... 3pm ct"
+    End If
+    w = StripEdges(toks(last))
+    If (w = "am" Or w = "pm") And last >= 1 Then
         EndsWithTime = True
     ElseIf Clock(w, m, mr) Then
         EndsWithTime = (mr <> 0 Or InStr(w, ":") > 0)

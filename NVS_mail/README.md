@@ -395,7 +395,7 @@ It also understands:
 * **Open-ended times:** `3pm onwards`, `3pm or later`, `3pm+`, `until 5`, `hard stop at 4`.
 * **24-hour times:** `15:00-20:00`, `1500-2000`.
 * **Parts of the day:** `lunch`, `after lunch`, `late afternoon`, `first thing`, `end of day`.
-* **Time zones:** `2pm ET / 11am PT`.
+* **Time zones:** `2pm ET / 11am PT`, also written onto the time: `2pmCT`, `10amPT`, `14:00CET`, `2pmCT/3pmET`.
 * **Forwarded invites:** "When: Tuesday, December 8, 2026 3:00 PM-4:00 PM".
 
 It copes with the odd characters emails carry, such as a narrow space before "PM", invisible spaces and unusual dashes, and with a range split over two lines ("3pm -" then "8pm").
@@ -422,7 +422,7 @@ You can also type times in the box yourself, the way people write them:
 | `tomorrow morning`, `wed afternoon` | the morning (until noon) or afternoon (from noon) |
 | `11/30 9am-12`, `dec 2 1:30-3`, `the 30th 4-5` | those dates |
 | `next tue 2-3` | Tuesday of next week |
-| `tue 2-4 PT`, `wed 10-11 ET`, `thu 3-5 London` | converted to your time, summer time included (ET, CT, MT, PT, London/UK, CET, HK, Singapore, Tokyo) |
+| `tue 2-4 PT`, `wed 10-11 ET`, `thu 2pmCT`, `fri 3-5 London` | converted to your time, summer time included (ET, CT, MT, PT, London/UK, CET, HK, Singapore, Tokyo) |
 | `2-3` | 2:00 to 3:00 PM on every day |
 | `next week`, `later this week` | those weekdays, within your hours |
 | `thu lunch`, `fri late afternoon`, `tue 3pm onwards` | 12:00 to 1:30 PM; 3 to 6 PM; 3 to 6 PM |
