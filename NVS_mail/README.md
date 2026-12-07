@@ -145,6 +145,8 @@ Replace the code in each place: click in its code window, **Ctrl+A**, **Delete**
 2. Choose **Tools > References** and untick **UIAutomationClient** (only Transcribe Call used it).
 3. Take the Transcribe Call button off your ribbon or Quick Access Toolbar.
 
+**Coming from the version that first found times in the chain (with "Use their times"):** replace file 5 only. It now reads emails much more loosely, so it finds times it used to miss.
+
 **Coming from the version where Find a Time already had "When everyone's free":** replace files 1 and 5. File 1 now hands Find a Time the chain's newest emails, so it can find the times in them.
 
 **Coming from the version with the grid in Find a Time:** replace files 1 and 5, plus file 4 (Search) if you use it.
@@ -372,7 +374,7 @@ The line at the bottom always says what Enter will do, such as *Enter: invite fo
 
 **Adding people:** just type a name. Wherever you are in the window, typing a letter starts it. Suggestions come from people you've emailed recently, the ones you email most first. **Down** / **Up** pick one; **Enter** adds them, **Shift+Enter** as optional. Anyone else is looked up in the address book as you'd type them in an email ("Smith, Jane", an alias, or an email address). **Ctrl+K** opens the address book itself, with Required and Optional boxes.
 
-**Times suggested in the chain.** When Find a Time opens, it reads the chain's newest emails, newest first, for days and times someone suggested, such as "Could you do Tue 2-4 or Wed morning?". If it finds any that are still to come, it:
+**Times suggested in the chain.** When Find a Time opens, it reads the chain's newest emails, newest first, for the days and times someone suggested, such as "Could you do Tue 2-4 or Wed morning?". It would rather guess than come up empty. If it finds any that are still to come, it:
 
 * puts them in the **Their times** box, written out with their dates (`Tue 12/1 2-4pm, Wed 12/2 8am-12pm`);
 * ticks **Use their times**, and says next to it whose email they came from;
@@ -380,14 +382,33 @@ The line at the bottom always says what Enter will do, such as *Enter: invite fo
 
 **Alt+U** (or a click) unticks **Use their times**, and the list goes back to every free time; tick it again to come back. To change the times, or paste in ones you got some other way, press **Alt+T**. Typing in the box ticks it, and clearing the box unticks it.
 
-What it looks for in an email:
+What it picks up, best first:
 
-* A day and a time together: `Tue 2-4`, `Wednesday at 10`, `tomorrow morning`, `Thursday after 3pm ET`.
-* A day on its own line with times listed under it, as in the times Find a Time copies (below).
-* Only the new part of each email. The older emails quoted below it are left out.
-* "Tuesday" and "tomorrow" count from the day the email was sent, so last week's "Friday at 2" isn't read as this Friday.
+1. **A day and a time**, in the same sentence or the ones around it: `this Tuesday at 3pm - 8pm`, `Wednesday at 10`, `tomorrow morning`, "Does Tuesday work? I'm free 3-8pm.", or a day on its own line with times listed under it (as in the times Find a Time copies, below).
+2. **A day with no time**: "Are you free Tuesday?" gives all of Tuesday, within your hours.
+3. **A week**: "sometime next week", "later this week", "early next week", "end of the week" give those weekdays.
+4. **A time with no day**: "Can you do 3pm?" gives that day, or the next working day if 3pm has gone.
 
-It skips times someone can't do ("I can't do Tue 2-4"), deadlines ("send it by Tuesday 5pm"), and numbers that aren't times ("3 people", "2-3 weeks", phone numbers). It uses the newest email that has times, and doesn't mix in older ones. If it picks up something wrong, untick the box or fix the text. `FT_SCAN_CHAIN = False` turns this off.
+It takes the newest email that names a day or a week; if none does, the newest with just a time. If that email only names days ("Tuesday works for us"), it uses the times an older email gave for those days.
+
+It also understands:
+* **Open-ended times:** `3pm onwards`, `3pm or later`, `3pm+`, `until 5`, `hard stop at 4`.
+* **24-hour times:** `15:00-20:00`, `1500-2000`.
+* **Parts of the day:** `lunch`, `after lunch`, `late afternoon`, `first thing`, `end of day`.
+* **Time zones:** `2pm ET / 11am PT`.
+* **Forwarded invites:** "When: Tuesday, December 8, 2026 3:00 PM-4:00 PM".
+
+It copes with the odd characters emails carry, such as a narrow space before "PM", invisible spaces and unusual dashes, and with a range split over two lines ("3pm -" then "8pm").
+
+"Tuesday" and "tomorrow" count from the day each email was sent, so last week's "Friday at 2" isn't read as this Friday.
+
+**What it leaves out:**
+* The older emails quoted below the new part, and the signature under a sign-off like "Thanks,".
+* Times already past.
+* Clear refusals: "I can't do Tue 2-4", "Tuesday no longer works", "I'm out Tuesday", "we're closed 12/24 and 12/25". The other half of the sentence is still read: "...but Wed 10-11 works".
+* Numbers that aren't times: "3 people", "pages 4-7", "2-3 weeks", "Q3", phone numbers, years.
+
+**Its usual mistakes:** it can't tell a suggestion from any other mention of a time. "Thanks for the call on Tuesday" gives next Tuesday, and "the board meets Wednesday at 2" gives Wednesday at 2. If it picks up something wrong, untick the box or fix the text. `FT_SCAN_CHAIN = False` turns it off.
 
 You can also type times in the box yourself, the way people write them:
 
@@ -403,6 +424,8 @@ You can also type times in the box yourself, the way people write them:
 | `next tue 2-3` | Tuesday of next week |
 | `tue 2-4 PT`, `wed 10-11 ET`, `thu 3-5 London` | converted to your time, summer time included (ET, CT, MT, PT, London/UK, CET, HK, Singapore, Tokyo) |
 | `2-3` | 2:00 to 3:00 PM on every day |
+| `next week`, `later this week` | those weekdays, within your hours |
+| `thu lunch`, `fri late afternoon`, `tue 3pm onwards` | 12:00 to 1:30 PM; 3 to 6 PM; 3 to 6 PM |
 
 Times without am/pm are read as working hours: 7 to 11 are mornings, 12 is noon, 1 to 6 are afternoons.
 
@@ -525,7 +548,7 @@ Folder colors, save locations, recent searches and the last folder you moved mai
 * **Someone shows "no calendar" in Find a Time:** their calendar can't be read. They're outside your firm, or their calendar isn't shared. They're still invited, but the times don't wait for them. If they sent their times, paste them into **Their times**.
 * **Someone from your firm is missing from Find a Time, and is under "Also invite" instead:** their email domain isn't yours and they aren't in your firm's address book. Add the domain to `FT_INSIDE_DOMAINS`, or type their name to add them.
 * **The line under Their times says "Type a day and a time":** write it as a day and a time, like `tue 2-4`, `11/30 9-11` or `thu after 3`, with commas between separate times.
-* **Find a Time picked up the wrong times from the chain, or missed some:** untick **Use their times** (Alt+U) to see every free time, or fix the text in the box (Alt+T). It reads only the newest email that has times, and only the part above the quoted emails. To stop it looking, set `FT_SCAN_CHAIN = False` at the top of file 5.
+* **Find a Time picked up the wrong times from the chain, or missed some:** untick **Use their times** (Alt+U) to see every free time, or fix the text in the box (Alt+T). It reads the newest email that names a day (or a week, or a time), above the quoted emails and the sign-off. It would rather guess than find nothing, so it can mistake another mention of a time for a suggestion. To stop it looking, set `FT_SCAN_CHAIN = False` at the top of file 5.
 
 ## Uninstall
 
