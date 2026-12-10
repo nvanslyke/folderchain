@@ -145,11 +145,13 @@ Replace the code in each place: click in its code window, **Ctrl+A**, **Delete**
 2. Choose **Tools > References** and untick **UIAutomationClient** (only Transcribe Call used it).
 3. Take the Transcribe Call button off your ribbon or Quick Access Toolbar.
 
-**Coming from the version that first found times in the chain (with "Use their times"):** replace file 5 only. It now reads emails much more loosely, so it finds times it used to miss.
+**Coming from the version where Find a Time reads `2pmCT`:** replace file 2 only. The Move Items window no longer grows each time it opens. The first time, it opens at its standard size; drag its edge to the size you want, and it reopens at that size from then on.
 
-**Coming from the version where Find a Time already had "When everyone's free":** replace files 1 and 5. File 1 now hands Find a Time the chain's newest emails, so it can find the times in them.
+**Coming from the version that first found times in the chain (with "Use their times"):** replace files 2 and 5. Find a Time now reads emails much more loosely, so it finds times it used to miss, and the Move Items window no longer grows each time it opens.
 
-**Coming from the version with the grid in Find a Time:** replace files 1 and 5, plus file 4 (Search) if you use it.
+**Coming from the version where Find a Time already had "When everyone's free":** replace files 1, 2 and 5. File 1 now hands Find a Time the chain's newest emails, so it can find the times in them.
+
+**Coming from the version with the grid in Find a Time:** replace files 1, 2 and 5, plus file 4 (Search) if you use it.
 
 The Search window is now file 4 (`4_NVS_mail_Search.txt`) and Find a Time is file 5 (`5_NVS_mail_FindTime.txt`). Only the file names changed; the forms keep their names, so a Search or Find a Time form you've already added doesn't need redoing because of that.
 
@@ -218,7 +220,7 @@ To choose a Windows folder, the same Save As window opens. Go into the folder yo
 * **Search** finds a folder anywhere in your mailbox as you type. Folders whose name starts with what you typed come first, then ones with a word starting with it, then ones inside a folder that matches. Each result shows where it is. Clear the search and you're back in the tree, on the folder you found.
 * **Mouse:** click an arrow to open or close a folder, **double-click** a folder to move there, and scroll with the **mouse wheel**.
 * **New...** (Alt+N) creates a folder inside the selected one.
-* It opens in the middle of the Outlook window you're working in, on the same screen and in front of Outlook. Drag its edge to resize it, and it remembers the size. If that size doesn't fit the screen you're on now, such as a laptop screen, it's shrunk to fit.
+* It opens in the middle of the Outlook window you're working in, on the same screen and in front of Outlook. Drag its edge to resize it, and it reopens at that size. The size is kept as a share of the screen, so it takes up the same part of a laptop screen as of a big monitor, and it never reopens wider than 60% of the screen or taller than 85%.
 
 In conversation view, selecting a collapsed conversation moves all of its emails in the current folder.
 
@@ -538,7 +540,7 @@ Folder colors, save locations, recent searches and the last folder you moved mai
 * **New mail isn't colored:** the code in ThisOutlookSession (step 4) starts when Outlook starts, so restart Outlook after installing. Also check that the chain is actually filed in a colored folder, using Folder Colors.
 * **"isn't filed anywhere yet" for a chain you did file:** filing works within one mailbox. Mail in a different mailbox, PST file or online archive isn't part of the same Outlook conversation. Also check the folder isn't in `NVS_EXCLUDED_FOLDER_NAMES`.
 * **Unrelated emails share a color:** Outlook sometimes puts emails with the same subject into one conversation, which is common with automated emails. NVS_mail goes by Outlook's conversation, so they count as one chain.
-* **NVS_mail's windows look the wrong size, or blurry, on one of your screens:** this happens when two screens use different scaling. In Outlook, go to **File > Options > General**, set **When using multiple displays** to **Optimize for compatibility**, and restart Outlook. You can also resize the Move Items window by dragging its edge, and it keeps the size you choose.
+* **NVS_mail's windows look the wrong size, or blurry, on one of your screens:** this happens when two screens use different scaling. In Outlook, go to **File > Options > General**, set **When using multiple displays** to **Optimize for compatibility**, and restart Outlook. You can also resize the Move Items window by dragging its edge, and it reopens at the size you choose.
 * **The Save As window doesn't appear:** NVS_mail falls back to Windows' simpler folder browser. Pick the folder there and click OK.
 
 * **Search says it "isn't set up yet":** add file 4. The form must be named exactly `NVS_mail_Search`.

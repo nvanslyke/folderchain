@@ -24,6 +24,8 @@ Private Const CELL As Single = 30
 Private Const SWATCH As Single = 24
 Private Const ROW_H As Single = 15      ' Move Items: height of a folder row
 Private Const INDENT As Single = 12     ' Move Items: indent per folder level
+Private Const MOVE_MAX_W As Double = 0.6    ' Move Items never reopens wider than this share of the screen,
+Private Const MOVE_MAX_H As Double = 0.85   ' or taller than this
 
 Private WithEvents btnOK As MSForms.CommandButton
 Private WithEvents btnCancel As MSForms.CommandButton
@@ -69,6 +71,9 @@ Private mRowArrow() As MSForms.Label
 Private mRowName() As MSForms.Label
 Private mRowPath() As MSForms.Label
 Private mSlotsMade As Long
+Private mOpenW As Long           ' the window's size when it opened, in pixels,
+Private mOpenH As Long
+Private mOpenMon As LongPtr      ' and its screen
 
 ' Folder Color
 Private mColor As Long
@@ -89,7 +94,34 @@ Private mPlaced As Boolean
 Private mHwnd As LongPtr
 Private mExpanded As Object         ' Move Items: folder EntryID -> True if open
 
+' Move Items' size is read from the window itself, in screen pixels.
+Private Type DlgRect
+    Left As Long
+    Top As Long
+    Right As Long
+    Bottom As Long
+End Type
+
+Private Type DlgMonitorInfo
+    cbSize As Long
+    rcMonitor As DlgRect
+    rcWork As DlgRect
+    dwFlags As Long
+End Type
+
 Private Declare PtrSafe Function GetForegroundWindow Lib "user32" () As LongPtr
+Private Declare PtrSafe Function GetWindowRect Lib "user32" (ByVal hWnd As LongPtr, ByRef lpRect As DlgRect) As Long
+Private Declare PtrSafe Function SetWindowPos Lib "user32" (ByVal hWnd As LongPtr, ByVal hWndInsertAfter As LongPtr, _
+    ByVal X As Long, ByVal Y As Long, ByVal cx As Long, ByVal cy As Long, ByVal uFlags As Long) As Long
+Private Declare PtrSafe Function MonitorFromWindow Lib "user32" (ByVal hWnd As LongPtr, ByVal dwFlags As Long) As LongPtr
+Private Declare PtrSafe Function GetMonitorInfoW Lib "user32" (ByVal hMonitor As LongPtr, _
+    ByRef lpmi As DlgMonitorInfo) As Long
+Private Declare PtrSafe Function IsZoomed Lib "user32" (ByVal hWnd As LongPtr) As Long
+Private Declare PtrSafe Function IsIconic Lib "user32" (ByVal hWnd As LongPtr) As Long
+
+Private Const SWP_NOZORDER As Long = &H4
+Private Const SWP_NOACTIVATE As Long = &H10
+Private Const MONITOR_DEFAULTTONEAREST As Long = 2
 
 Private Sub UserForm_Initialize()
     mCancelled = True
@@ -108,6 +140,7 @@ Private Sub UserForm_Activate()
         Select Case mMode
             Case MODE_FOLDER
                 mHwnd = NVS_PlaceForm(Me, mOwner, True)
+                OpenAtSavedSize
                 NVS_WheelOn Me, mHwnd
             Case MODE_LIST
                 mHwnd = NVS_PlaceForm(Me, mOwner, False)
@@ -151,8 +184,10 @@ Private Sub UserForm_Resize()
 End Sub
 
 ' Hides the window (which ends Me.Show) and stops sending it the mouse wheel.
+' Move Items keeps its size first.
 Private Sub HideNow()
     On Error Resume Next
+    If mMode = MODE_FOLDER Then SaveMoveSize
     NVS_WheelOff Me
     Me.Hide
 End Sub
@@ -311,12 +346,12 @@ End Function
 '   a folder (again: its first subfolder), Left closes it (again: its parent),
 '   Enter = OK. Type to search folders anywhere. Click an arrow to open or
 '   close a folder; double-click a folder = OK. The mouse wheel scrolls. The
-'   window can be resized, remembers its size and always fits the screen.
+'   window can be resized, and reopens at the size you leave it.
 '==============================================================================
 
 Public Function PickFolder(ByVal title As String, ByVal prompt As String, ByVal hint As String, _
                            ByVal defaultFolder As Outlook.Folder, ByVal okCaption As String) As Outlook.Folder
-    Dim defID As String, i As Long, lbl As MSForms.Label, w As Long, h As Long
+    Dim defID As String, i As Long, lbl As MSForms.Label
 
     mMode = MODE_FOLDER
     Me.Caption = title
@@ -356,14 +391,6 @@ Public Function PickFolder(ByVal title As String, ByVal prompt As String, ByVal 
         lblHint.WordWrap = True
     End If
 
-    ' Reopen at the size you last left it (made to fit the screen when shown).
-    w = Val(GetSetting("NVS_mail", "Window", "MoveWidth", "0"))
-    h = Val(GetSetting("NVS_mail", "Window", "MoveHeight", "0"))
-    If w >= 240 And h >= 180 Then
-        Me.Width = w
-        Me.Height = h
-    End If
-
     Set mStores = New Collection
     If Not defaultFolder Is Nothing Then
         On Error Resume Next
@@ -383,11 +410,91 @@ Public Function PickFolder(ByVal title As String, ByVal prompt As String, ByVal 
     LayoutFolders
     RefreshFolders True
 
-    Me.Show
-    SaveSetting "NVS_mail", "Window", "MoveWidth", CStr(CLng(Me.Width))
-    SaveSetting "NVS_mail", "Window", "MoveHeight", CStr(CLng(Me.Height))
+    Me.Show                             ' opens at its standard size, then OpenAtSavedSize
     If Not mCancelled And mResult >= 0 Then Set PickFolder = NVS_FolderFromCache(mResult)
 End Function
+
+' Once the window is on screen: the size you left it at, read from the window
+' itself and kept as a share of its screen. Not the form's Width and Height:
+' those don't come back the same (the resizable edge is added after the window
+' opens, and Outlook turns points into pixels at its own idea of the screen's
+' scaling), which made the window grow each time until it filled the screen.
+' Never smaller than 3/4 of the standard size, or bigger than MOVE_MAX_W by
+' MOVE_MAX_H of the screen.
+Private Sub OpenAtSavedSize()
+    Dim rc As DlgRect, ownerRc As DlgRect, mi As DlgMonitorInfo
+    Dim shareW As Long, shareH As Long, w As Long, h As Long, workW As Long, workH As Long
+    Dim x As Long, y As Long
+
+    On Error Resume Next
+    DeleteSetting "NVS_mail", "Window", "MoveWidth"         ' the old size, which grew
+    DeleteSetting "NVS_mail", "Window", "MoveHeight"
+    On Error GoTo Done
+    If mHwnd = 0 Then Exit Sub
+    If GetWindowRect(mHwnd, rc) = 0 Then Exit Sub
+    mOpenW = rc.Right - rc.Left                             ' the standard size
+    mOpenH = rc.Bottom - rc.Top
+    mOpenMon = MonitorFromWindow(mHwnd, MONITOR_DEFAULTTONEAREST)
+    shareW = Val(GetSetting("NVS_mail", "Window", "MoveShareW", "0"))
+    shareH = Val(GetSetting("NVS_mail", "Window", "MoveShareH", "0"))
+    If shareW <= 0 Or shareH <= 0 Then Exit Sub             ' never resized
+    If shareW > 10000 Then shareW = 10000
+    If shareH > 10000 Then shareH = 10000
+    mi.cbSize = LenB(mi)
+    If GetMonitorInfoW(mOpenMon, mi) = 0 Then Exit Sub
+    workW = mi.rcWork.Right - mi.rcWork.Left                ' the screen less the taskbar
+    workH = mi.rcWork.Bottom - mi.rcWork.Top
+    If workW < 200 Or workH < 200 Then Exit Sub
+
+    w = CLng(workW * shareW / 10000#)
+    h = CLng(workH * shareH / 10000#)
+    If w > workW * MOVE_MAX_W Then w = CLng(workW * MOVE_MAX_W)
+    If h > workH * MOVE_MAX_H Then h = CLng(workH * MOVE_MAX_H)
+    If w < mOpenW * 3 \ 4 Then w = mOpenW * 3 \ 4
+    If h < mOpenH * 3 \ 4 Then h = mOpenH * 3 \ 4
+    If Abs(w - mOpenW) <= 2 And Abs(h - mOpenH) <= 2 Then Exit Sub
+
+    ' Still centered on the Outlook window you were in, and on the screen.
+    ownerRc = rc
+    If mOwner <> 0 And mOwner <> mHwnd Then
+        If GetWindowRect(mOwner, ownerRc) = 0 Then ownerRc = rc
+    End If
+    x = (ownerRc.Left + ownerRc.Right - w) \ 2
+    y = (ownerRc.Top + ownerRc.Bottom - h) \ 2
+    If x + w > mi.rcWork.Right Then x = mi.rcWork.Right - w
+    If y + h > mi.rcWork.Bottom Then y = mi.rcWork.Bottom - h
+    If x < mi.rcWork.Left Then x = mi.rcWork.Left
+    If y < mi.rcWork.Top Then y = mi.rcWork.Top
+    SetWindowPos mHwnd, 0, x, y, w, h, SWP_NOZORDER Or SWP_NOACTIVATE
+    If GetWindowRect(mHwnd, rc) <> 0 Then
+        mOpenW = rc.Right - rc.Left
+        mOpenH = rc.Bottom - rc.Top
+    End If
+Done:
+End Sub
+
+' As the window closes: its size, as a share of its screen, if you changed
+' it. A size it was only made to fit this screen isn't kept, and nor is one
+' changed by dragging the window to another screen.
+Private Sub SaveMoveSize()
+    Dim rc As DlgRect, mi As DlgMonitorInfo, w As Long, h As Long, workW As Long, workH As Long
+    On Error GoTo Done
+    If mHwnd = 0 Or mOpenW = 0 Then Exit Sub
+    If IsIconic(mHwnd) <> 0 Or IsZoomed(mHwnd) <> 0 Then Exit Sub
+    If GetWindowRect(mHwnd, rc) = 0 Then Exit Sub
+    w = rc.Right - rc.Left
+    h = rc.Bottom - rc.Top
+    If Abs(w - mOpenW) <= 2 And Abs(h - mOpenH) <= 2 Then Exit Sub      ' not resized
+    If MonitorFromWindow(mHwnd, MONITOR_DEFAULTTONEAREST) <> mOpenMon Then Exit Sub
+    mi.cbSize = LenB(mi)
+    If GetMonitorInfoW(mOpenMon, mi) = 0 Then Exit Sub
+    workW = mi.rcWork.Right - mi.rcWork.Left
+    workH = mi.rcWork.Bottom - mi.rcWork.Top
+    If workW < 200 Or workH < 200 Then Exit Sub
+    SaveSetting "NVS_mail", "Window", "MoveShareW", CStr(CLng(w * 10000# / workW))
+    SaveSetting "NVS_mail", "Window", "MoveShareH", CStr(CLng(h * 10000# / workH))
+Done:
+End Sub
 
 ' Fits the controls to the window's size, and makes enough rows to fill it.
 Private Sub LayoutFolders()
