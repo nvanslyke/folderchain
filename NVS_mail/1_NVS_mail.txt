@@ -98,6 +98,9 @@ Private Const NVS_KEEP_LOG As Boolean = True
 ' Internals
 '------------------------------------------------------------------------------
 Private Const NVS_APP As String = "NVS_mail"
+' NVS_mail's messages open in front of every window and stay there until you
+' answer them, so one can't end up hidden with Outlook waiting on it.
+Private Const NVS_IN_FRONT As Long = vbMsgBoxSetForeground + vbSystemModal
 Private Const NVS_RULE_PREFIX As String = "NVS_mail: "
 Private Const PR_SMTP_ADDRESS As String = "http://schemas.microsoft.com/mapi/proptag/0x39FE001E"
 Private Const PR_ATTACH_CONTENT_ID As String = "http://schemas.microsoft.com/mapi/proptag/0x3712001F"
@@ -202,6 +205,13 @@ Private Declare PtrSafe Function CallNextHookEx Lib "user32" (ByVal hhk As LongP
 Private Declare PtrSafe Function GetCurrentThreadId Lib "kernel32" () As Long
 Private Declare PtrSafe Sub RtlMoveMemory Lib "kernel32" (ByRef Destination As Any, ByVal Source As LongPtr, _
     ByVal Length As LongPtr)
+' Keeping Outlook clickable (ButtonEnd) and knowing when a window waits for you
+Private Declare PtrSafe Function IsWindowVisible Lib "user32" (ByVal hWnd As LongPtr) As Long
+Private Declare PtrSafe Function IsWindowEnabled Lib "user32" (ByVal hWnd As LongPtr) As Long
+Private Declare PtrSafe Function EnableWindow Lib "user32" (ByVal hWnd As LongPtr, ByVal bEnable As Long) As Long
+Private Declare PtrSafe Function GetLastActivePopup Lib "user32" (ByVal hWnd As LongPtr) As LongPtr
+Private Declare PtrSafe Function GetWindowThreadProcessId Lib "user32" (ByVal hWnd As LongPtr, _
+    ByRef lpdwProcessId As Long) As Long
 Private Const GWL_STYLE As Long = -16
 Private Const WS_THICKFRAME As Long = &H40000
 Private Const WS_MAXIMIZEBOX As Long = &H10000
@@ -255,6 +265,15 @@ Private mDlgSeen As Long
 Private mUndo As Collection
 Private mUndoStep As Collection
 
+' The move buttons: one runs at a time. The Outlook window it was clicked in,
+' and whether that window took clicks then (see ButtonEnd).
+Private mInButton As Boolean
+Private mButtonWnd As LongPtr
+Private mButtonWndOn As Boolean
+
+' NVS_mail's window that Outlook is waiting on, if one is open
+Private mModalForm As LongPtr
+
 ' The Search window (optional file 4) and Find a Time (file 5), once opened
 Private mSearchForm As Object
 Private mFindForm As Object
@@ -292,13 +311,23 @@ Private mCacheKey As String
 ' Moves each selected email into the folder the rest of its chain is filed
 ' in. Emails whose chain isn't filed anywhere yet get the Move Items window.
 Public Sub NVS_FileToChainFolder()
+    If Not ButtonStart("File to Chain") Then Exit Sub
+    On Error GoTo Failed
+    FileToChainFolder
+    ButtonEnd
+    Exit Sub
+Failed:
+    ButtonFailed "File to Chain"
+End Sub
+
+Private Sub FileToChainFolder()
     Dim items As Collection, n As Long, i As Long, t0 As Single
     t0 = Timer
     ResetCaches
     Set items = NVS_GetSelectedItems()
     n = items.Count
     If n = 0 Then
-        MsgBox "Select one or more emails first.", vbInformation + vbMsgBoxSetForeground, NVS_APP
+        MsgBox "Select one or more emails first.", vbInformation + NVS_IN_FRONT, NVS_APP
         Exit Sub
     End If
 
@@ -321,6 +350,8 @@ Public Sub NVS_FileToChainFolder()
             End If
         End If
     Next
+    NVS_Log "File to Chain: chain folders found for " & n & IIf(n = 1, " email", " emails") & " in " & _
+            Format$(SecondsSince(t0), "0.00") & " s"
 
     Dim moved As New Collection, orphans As New Collection, already As Long
     Dim lastTarget As Outlook.Folder, m As Object
@@ -330,7 +361,7 @@ Public Sub NVS_FileToChainFolder()
     For i = 1 To n
         If targets(i) Is Nothing Then
             orphans.Add items(i)
-        ElseIf NVS_SameFolder(items(i).Parent, targets(i)) Then
+        ElseIf NVS_SameFolder(ParentOf(items(i)), targets(i)) Then
             already = already + 1
         Else
             Set m = MoveItem(items(i), targets(i))
@@ -345,7 +376,7 @@ Public Sub NVS_FileToChainFolder()
     If orphans.Count > 0 Then
         Dim pick As Outlook.Folder, def As Outlook.Folder
         Set def = NVS_GetLastMoveFolder()
-        If def Is Nothing Then Set def = Application.ActiveExplorer.CurrentFolder
+        If def Is Nothing Then Set def = ShownFolder()
         Set pick = PickFolder("Move Items", "Move the selected items to:", _
             IIf(orphans.Count = 1, "This chain isn't", orphans.Count & " of these chains aren't") & _
             " filed anywhere yet, so the last folder you used is selected.", def, "OK")
@@ -359,24 +390,34 @@ Public Sub NVS_FileToChainFolder()
 
     EndUndoStep
     If Not lastTarget Is Nothing Then NVS_SetLastMoveFolder lastTarget
+    If moved.Count > 0 Then NVS_Log "File to Chain: " & moved.Count & " moved, recoloring"
     RecolorMoved moved
     NVS_Log "File to Chain: " & moved.Count & " emails moved and recolored in " & Format$(SecondsSince(t0), "0.00") & " s"
 
     If moved.Count = 0 And already > 0 And orphans.Count = 0 Then
         MsgBox IIf(already = 1, "This email is", "These emails are") & _
-               " already in the chain's folder.", vbInformation + vbMsgBoxSetForeground, NVS_APP
+               " already in the chain's folder.", vbInformation + NVS_IN_FRONT, NVS_APP
     End If
 End Sub
 
 ' Move Items window that opens on the folder the chain is filed in, instead
 ' of the last folder you used.
 Public Sub NVS_MoveToFolder()
+    If Not ButtonStart("Move (chain)") Then Exit Sub
+    On Error GoTo Failed
+    MoveToFolder
+    ButtonEnd
+    Exit Sub
+Failed:
+    ButtonFailed "Move (chain)"
+End Sub
+
+Private Sub MoveToFolder()
     Dim items As Collection, def As Outlook.Folder, hint As String, target As Outlook.Folder, t0 As Single
-    t0 = Timer
     ResetCaches
     Set items = NVS_GetSelectedItems()
     If items.Count = 0 Then
-        MsgBox "Select one or more emails first.", vbInformation + vbMsgBoxSetForeground, NVS_APP
+        MsgBox "Select one or more emails first.", vbInformation + NVS_IN_FRONT, NVS_APP
         Exit Sub
     End If
 
@@ -384,7 +425,7 @@ Public Sub NVS_MoveToFolder()
     If def Is Nothing Then
         hint = "This chain isn't filed anywhere yet, so the last folder you used is selected."
         Set def = NVS_GetLastMoveFolder()
-        If def Is Nothing Then Set def = Application.ActiveExplorer.CurrentFolder
+        If def Is Nothing Then Set def = ShownFolder()
     Else
         hint = "Selected: the folder this chain is filed in."
     End If
@@ -393,12 +434,14 @@ Public Sub NVS_MoveToFolder()
     If target Is Nothing Then Exit Sub
 
     Dim moved As New Collection
+    t0 = Timer
     BeginUndoStep
     gNVS_Busy = True
     MoveAll items, target, moved
     gNVS_Busy = False
     EndUndoStep
     NVS_SetLastMoveFolder target
+    If moved.Count > 0 Then NVS_Log "Move (chain): " & moved.Count & " moved, recoloring"
     RecolorMoved moved
     NVS_Log "Move (chain): " & moved.Count & " emails moved and recolored in " & Format$(SecondsSince(t0), "0.00") & " s"
 End Sub
@@ -429,6 +472,16 @@ End Sub
 ' again to go further back (up to 20 moves). Outlook's own Ctrl+Z only undoes
 ' moves made with Outlook's own buttons.
 Public Sub NVS_UndoMove()
+    If Not ButtonStart("Undo Move") Then Exit Sub
+    On Error GoTo Failed
+    UndoMove
+    ButtonEnd
+    Exit Sub
+Failed:
+    ButtonFailed "Undo Move"
+End Sub
+
+Private Sub UndoMove()
     Dim stp As Collection, i As Long, rec As Variant, it As Object, f As Object, m As Object
     Dim moved As New Collection, missed As Long, t0 As Single
     t0 = Timer
@@ -459,22 +512,23 @@ Public Sub NVS_UndoMove()
         If m Is Nothing Then missed = missed + 1 Else moved.Add m
     Next
     gNVS_Busy = False
+    If moved.Count > 0 Then NVS_Log "Undo Move: " & moved.Count & " moved back, recoloring"
     RecolorMoved moved
     NVS_Log "Undo Move: " & moved.Count & " emails moved and recolored in " & Format$(SecondsSince(t0), "0.00") & " s"
     If missed > 0 Then
         MsgBox missed & IIf(missed = 1, " email", " emails") & " couldn't be put back - " & _
                IIf(missed = 1, "it may have been", "they may have been") & " moved or deleted since.", _
-               vbInformation + vbMsgBoxSetForeground, NVS_APP
+               vbInformation + NVS_IN_FRONT, NVS_APP
     End If
     Exit Sub
 NothingToUndo:
-    MsgBox "There's no NVS_mail move to undo.", vbInformation + vbMsgBoxSetForeground, NVS_APP
+    MsgBox "There's no NVS_mail move to undo.", vbInformation + NVS_IN_FRONT, NVS_APP
 End Sub
 
 Private Sub MoveAll(ByVal items As Collection, ByVal target As Outlook.Folder, ByVal moved As Collection)
     Dim it As Object, m As Object
     For Each it In items
-        If Not NVS_SameFolder(it.Parent, target) Then
+        If Not NVS_SameFolder(ParentOf(it), target) Then
             Set m = MoveItem(it, target)
             If Not m Is Nothing Then moved.Add m
         End If
@@ -512,6 +566,87 @@ Private Sub EndUndoStep()
     End If
     Set mUndoStep = Nothing
 End Sub
+
+'------------------------------------------------------------------------------
+' Running the move buttons
+'------------------------------------------------------------------------------
+
+' File to Chain, Move (chain) and Undo Move each run between ButtonStart and
+' ButtonEnd. A click that comes in while one is still running (Outlook can
+' hand on a click it held while it was busy) is ignored.
+Private Function ButtonStart(ByVal btn As String) As Boolean
+    Dim pid As Long
+    If mInButton Then
+        NVS_Log btn & " clicked while another move was still running - ignored"
+        Exit Function
+    End If
+    mInButton = True
+    ButtonStart = True
+    NVS_Log btn & " clicked"
+    On Error Resume Next
+    ' The window it was clicked in, if it's one of Outlook's, and whether it
+    ' took clicks then.
+    mButtonWndOn = False
+    mButtonWnd = GetForegroundWindow()
+    If mButtonWnd <> 0 Then
+        If GetWindowThreadProcessId(mButtonWnd, pid) <> GetCurrentThreadId() Then mButtonWnd = 0
+    End If
+    If mButtonWnd <> 0 Then mButtonWndOn = (IsWindowEnabled(mButtonWnd) <> 0)
+End Function
+
+' The button is done and NVS_mail's windows have closed, so Outlook's window
+' should take clicks again. If it was left not taking them, with nothing
+' open in front of it - Outlook would look frozen - it's switched back on.
+Private Sub ButtonEnd()
+    On Error Resume Next
+    gNVS_Busy = False
+    EndUndoStep
+    mInButton = False
+    If mButtonWnd = 0 Or Not mButtonWndOn Then Exit Sub
+    If IsWindow(mButtonWnd) = 0 Then Exit Sub
+    If IsWindowEnabled(mButtonWnd) <> 0 Then Exit Sub
+    If PopupOpen(mButtonWnd) Then Exit Sub
+    EnableWindow mButtonWnd, 1
+    NVS_Log "Outlook's window was left not taking clicks - switched it back on"
+End Sub
+
+' Something went wrong in a move button. The error goes in the log and in a
+' message in front of everything - not in Visual Basic's own error box,
+' which can open behind Outlook's window and leave Outlook waiting on it.
+Private Sub ButtonFailed(ByVal btn As String)
+    Dim num As Long, desc As String, msg As String
+    num = Err.Number
+    desc = Err.Description
+    On Error Resume Next
+    NVS_Log "ERROR in " & btn & ": " & num & " " & desc
+    msg = btn & " stopped because of an error: " & desc
+    If Not mUndoStep Is Nothing Then
+        If mUndoStep.Count > 0 Then msg = msg & vbCrLf & vbCrLf & "Undo Move puts back the emails it had already moved."
+    End If
+    ButtonEnd
+    MsgBox msg, vbExclamation + NVS_IN_FRONT, NVS_APP
+End Sub
+
+' True if a window that h is waiting on (a message or dialog) is open.
+Private Function PopupOpen(ByVal h As LongPtr) As Boolean
+    Dim p As LongPtr
+    p = GetLastActivePopup(h)
+    If p = 0 Or p = h Then Exit Function
+    PopupOpen = (IsWindowVisible(p) <> 0)
+End Function
+
+' The folder an email is in (Nothing if Outlook can't say: it may have just
+' been moved or deleted).
+Private Function ParentOf(ByVal it As Object) As Object
+    On Error Resume Next
+    Set ParentOf = it.Parent
+End Function
+
+' The folder shown in Outlook's main window (Nothing if there isn't one).
+Private Function ShownFolder() As Outlook.Folder
+    On Error Resume Next
+    Set ShownFolder = Application.ActiveExplorer.CurrentFolder
+End Function
 
 '==============================================================================
 ' Colors
@@ -581,7 +716,7 @@ Public Sub NVS_ListFolderColors()
                     If act = "remove" Then
                         RemoveFolderColorByKey keys(sel), f, True
                     ElseIf f Is Nothing Then
-                        MsgBox "That folder no longer exists. Use Remove to clear its color.", vbExclamation + vbMsgBoxSetForeground, NVS_APP
+                        MsgBox "That folder no longer exists. Use Remove to clear its color.", vbExclamation + NVS_IN_FRONT, NVS_APP
                     Else
                         EditFolderColor f
                     End If
@@ -608,7 +743,7 @@ Private Sub EditFolderColor(ByVal f As Outlook.Folder)
     If Not NVS_IsFilingFolder(f) Then
         MsgBox "'" & f.Name & "' is a system folder (Inbox, Sent Items, Archive...)." & vbCrLf & _
                "Colors follow the folder a chain is filed in, so pick a folder you file mail into.", _
-               vbExclamation + vbMsgBoxSetForeground, NVS_APP
+               vbExclamation + NVS_IN_FRONT, NVS_APP
         Exit Sub
     End If
 
@@ -640,12 +775,12 @@ Private Sub RemoveFolderColorByKey(ByVal key As String, ByVal f As Outlook.Folde
     If f Is Nothing Then nm = "this folder" Else nm = "'" & f.Name & "'"
     If cat = "" Then
         MsgBox nm & " doesn't have a color of its own. If its emails show a color, it comes " & _
-               "from a folder above it.", vbInformation + vbMsgBoxSetForeground, NVS_APP
+               "from a folder above it.", vbInformation + NVS_IN_FRONT, NVS_APP
         Exit Sub
     End If
     If confirm Then
         If MsgBox("Stop coloring " & nm & "?" & vbCrLf & vbCrLf & "The '" & cat & _
-                  "' color is taken off its email chains.", vbOKCancel + vbQuestion + vbMsgBoxSetForeground, NVS_APP) <> vbOK Then Exit Sub
+                  "' color is taken off its email chains.", vbOKCancel + vbQuestion + NVS_IN_FRONT, NVS_APP) <> vbOK Then Exit Sub
     End If
 
     On Error Resume Next
@@ -660,7 +795,7 @@ Public Sub NVS_RecolorSelected()
     ResetCaches
     Set items = NVS_GetSelectedItems()
     If items.Count = 0 Then
-        MsgBox "Select one or more emails first.", vbInformation + vbMsgBoxSetForeground, NVS_APP
+        MsgBox "Select one or more emails first.", vbInformation + NVS_IN_FRONT, NVS_APP
         Exit Sub
     End If
     gNVS_Busy = True
@@ -669,7 +804,7 @@ Public Sub NVS_RecolorSelected()
     Next
     gNVS_Busy = False
     If colored = 0 Then
-        MsgBox "No color applied: the chain isn't filed in a folder that has a color.", vbInformation + vbMsgBoxSetForeground, NVS_APP
+        MsgBox "No color applied: the chain isn't filed in a folder that has a color.", vbInformation + NVS_IN_FRONT, NVS_APP
     End If
 End Sub
 
@@ -730,7 +865,7 @@ Public Sub NVS_ApplyRowColorsToView()
     Set v = Application.ActiveExplorer.CurrentView
     If v.ViewType <> olTableView Then
         MsgBox "Switch this folder to a list view (View > Change View > Compact or Single) first.", _
-               vbExclamation + vbMsgBoxSetForeground, NVS_APP
+               vbExclamation + NVS_IN_FRONT, NVS_APP
         Exit Sub
     End If
     Set tv = v
@@ -763,10 +898,10 @@ Public Sub NVS_ApplyRowColorsToView()
     tv.Apply
     MsgBox added & " row color rule(s) set on this view." & vbCrLf & _
            "To change their order or look: View > View Settings > Conditional Formatting.", _
-           vbInformation + vbMsgBoxSetForeground, NVS_APP
+           vbInformation + NVS_IN_FRONT, NVS_APP
     Exit Sub
 Fail:
-    MsgBox "Couldn't change this view: " & Err.Description, vbExclamation + vbMsgBoxSetForeground, NVS_APP
+    MsgBox "Couldn't change this view: " & Err.Description, vbExclamation + NVS_IN_FRONT, NVS_APP
 End Sub
 
 '==============================================================================
@@ -786,7 +921,7 @@ Public Sub NVS_SaveEmailAndAttachments()
     ResetCaches
     Set items = NVS_GetSelectedItems()
     If items.Count = 0 Then
-        MsgBox "Select or open an email first.", vbInformation + vbMsgBoxSetForeground, NVS_APP
+        MsgBox "Select or open an email first.", vbInformation + NVS_IN_FRONT, NVS_APP
         Exit Sub
     End If
     oneEmail = (items.Count = 1)
@@ -832,7 +967,7 @@ Public Sub NVS_SaveEmailAndAttachments()
         SaveAttachments it, folder, overwrite, errs
     Next
 
-    If errs <> "" Then MsgBox "Some items couldn't be saved:" & vbCrLf & vbCrLf & errs, vbExclamation + vbMsgBoxSetForeground, NVS_APP
+    If errs <> "" Then MsgBox "Some items couldn't be saved:" & vbCrLf & vbCrLf & errs, vbExclamation + NVS_IN_FRONT, NVS_APP
 End Sub
 
 ' Save Locations window: the base folder, plus a Windows folder for any
@@ -996,7 +1131,7 @@ Private Function SaveStartFolder(ByVal item As Object) As String
 
     MsgBox "First, choose your base save folder." & vbCrLf & vbCrLf & _
            "Save Email + Attachments opens there for emails that aren't in an Outlook folder with " & _
-           "its own save location. Use Save Locations to change it or to add folders.", vbInformation + vbMsgBoxSetForeground, NVS_APP
+           "its own save location. Use Save Locations to change it or to add folders.", vbInformation + NVS_IN_FRONT, NVS_APP
     p = PickWindowsFolder("Base save folder: open it, then click Save", DocumentsFolder())
     If p = "" Then Exit Function
     SaveSetting NVS_APP, SEC_SAVE, KEY_BASE, p
@@ -1144,7 +1279,7 @@ Public Sub NVS_RenameAttachments()
     Set m = CurrentDraft()
     If m Is Nothing Then
         MsgBox "Open the email you're writing (or start a reply) first." & vbCrLf & _
-               "Attachments can only be renamed on emails that haven't been sent.", vbInformation + vbMsgBoxSetForeground, NVS_APP
+               "Attachments can only be renamed on emails that haven't been sent.", vbInformation + NVS_IN_FRONT, NVS_APP
         Exit Sub
     End If
 
@@ -1165,7 +1300,7 @@ Public Sub NVS_RenameAttachments()
     Next
     If n = 0 Then
         MsgBox "This email has no file attachments to rename." & vbCrLf & _
-               "(OneDrive links and pictures in the body can't be renamed.)", vbInformation + vbMsgBoxSetForeground, NVS_APP
+               "(OneDrive links and pictures in the body can't be renamed.)", vbInformation + NVS_IN_FRONT, NVS_APP
         Exit Sub
     End If
 
@@ -1232,10 +1367,10 @@ Rollback:
             added(i).Delete
         Next
         MsgBox "Couldn't rename the attachments: " & errText & vbCrLf & "The email is unchanged.", _
-               vbExclamation + vbMsgBoxSetForeground, NVS_APP
+               vbExclamation + NVS_IN_FRONT, NVS_APP
     Else
         MsgBox "The renamed files were attached, but some originals couldn't be removed: " & errText & _
-               vbCrLf & "Delete the old copies by hand.", vbExclamation + vbMsgBoxSetForeground, NVS_APP
+               vbCrLf & "Delete the old copies by hand.", vbExclamation + NVS_IN_FRONT, NVS_APP
     End If
 Cleanup:
     On Error Resume Next
@@ -1279,7 +1414,7 @@ Public Sub NVS_Search()
         If mSearchForm Is Nothing Then
             MsgBox "The Search window isn't set up yet." & vbCrLf & vbCrLf & _
                    "Add file 4: a UserForm named NVS_mail_Search, with the code from " & _
-                   "4_NVS_mail_Search.txt. See README.md.", vbInformation + vbMsgBoxSetForeground, NVS_APP
+                   "4_NVS_mail_Search.txt. See README.md.", vbInformation + NVS_IN_FRONT, NVS_APP
             Exit Sub
         End If
     End If
@@ -1313,7 +1448,7 @@ Public Sub NVS_SetRibbonShortcuts()
     removing = (Len(NVS_RIBBON_TAB_KEY) = 0)
     If Not removing And Not RibbonKeyOK(NVS_RIBBON_TAB_KEY) Then
         MsgBox "NVS_RIBBON_TAB_KEY, at the top of the NVS_mail module, must be one to three " & _
-               "letters or digits.", vbExclamation + vbMsgBoxSetForeground, NVS_APP
+               "letters or digits.", vbExclamation + NVS_IN_FRONT, NVS_APP
         Exit Sub
     End If
 
@@ -1362,7 +1497,7 @@ Public Sub NVS_SetRibbonShortcuts()
                   "Customize Ribbon, click New Tab, Rename... it to NVS_mail, add the NVS_ macros " & _
                   "to it and click OK. Then run this again."
         End If
-        MsgBox msg, vbExclamation + vbMsgBoxSetForeground, NVS_APP
+        MsgBox msg, vbExclamation + NVS_IN_FRONT, NVS_APP
         Exit Sub
     End If
 
@@ -1386,7 +1521,7 @@ Public Sub NVS_SetRibbonShortcuts()
         msg = msg & "Run this again whenever you change the NVS_mail tab."
     End If
     If Len(problems) > 0 Then msg = msg & vbCrLf & vbCrLf & "Couldn't change:" & problems
-    MsgBox msg, vbInformation + vbMsgBoxSetForeground, NVS_APP
+    MsgBox msg, vbInformation + NVS_IN_FRONT, NVS_APP
 End Sub
 
 ' Sets the shortcut keys in one of Outlook's ribbon files. Returns 1 if it
@@ -1854,7 +1989,7 @@ Public Sub NVS_FindTime()
         If mFindForm Is Nothing Then
             MsgBox "Find a Time isn't set up yet." & vbCrLf & vbCrLf & _
                    "Add file 5: a UserForm named NVS_mail_FindTime, with the code from " & _
-                   "5_NVS_mail_FindTime.txt. See README.md.", vbInformation + vbMsgBoxSetForeground, NVS_APP
+                   "5_NVS_mail_FindTime.txt. See README.md.", vbInformation + NVS_IN_FRONT, NVS_APP
             Exit Sub
         End If
     End If
@@ -1875,7 +2010,7 @@ Public Sub NVS_FindTime()
     mFindForm.StartFor people, topic, owner, mails
     Exit Sub
 Fail:
-    MsgBox "Find a Time couldn't open: " & Err.Description, vbExclamation + vbMsgBoxSetForeground, NVS_APP
+    MsgBox "Find a Time couldn't open: " & Err.Description, vbExclamation + NVS_IN_FRONT, NVS_APP
 End Sub
 
 ' Everyone on the chains of these emails, as Array(name, address, "R" or "O")
@@ -2021,7 +2156,7 @@ Public Sub NVS_ScheduleMeetingWithChain()
 
     Set items = NVS_GetSelectedItems()
     If items.Count = 0 Then
-        MsgBox "Select or open an email in the chain first.", vbInformation + vbMsgBoxSetForeground, NVS_APP
+        MsgBox "Select or open an email in the chain first.", vbInformation + NVS_IN_FRONT, NVS_APP
         Exit Sub
     End If
 
@@ -2044,7 +2179,7 @@ Public Sub NVS_ScheduleMeetingWithChain()
     Next
 
     If people.Count = 0 Then
-        MsgBox "Couldn't find anyone else on this chain.", vbInformation + vbMsgBoxSetForeground, NVS_APP
+        MsgBox "Couldn't find anyone else on this chain.", vbInformation + NVS_IN_FRONT, NVS_APP
         Exit Sub
     End If
 
@@ -2156,19 +2291,34 @@ End Sub
 
 ' Windows calls this when the work timer is due. It colors the emails whose
 ' time has come for at most a quarter of a second, then hands Outlook back
-' and comes again for the rest. While NVS_mail is busy with a button, it waits.
+' and comes again for the rest. While NVS_mail is busy with a button, or one
+' of its windows is waiting for you, it waits.
 Public Sub NVS_WorkTimer(ByVal hWnd As LongPtr, ByVal uMsg As Long, ByVal idEvent As LongPtr, _
                          ByVal dwTime As Long)
     On Error Resume Next
     KillTimer 0, idEvent
     If idEvent = mWorkTimer Then mWorkTimer = 0
     If mInWork Then Exit Sub
-    If gNVS_Busy Then
+    If gNVS_Busy Or mInButton Or ModalOpen() Then
         ArmWorkTimer 1500
         Exit Sub
     End If
     DoQueuedWork
 End Sub
+
+' NVS_mail_Dialog calls this when a window that Outlook waits on opens (with
+' its handle) and when it closes (0).
+Public Sub NVS_DialogShown(ByVal hForm As LongPtr)
+    mModalForm = hForm
+End Sub
+
+' True while that window is still open.
+Private Function ModalOpen() As Boolean
+    Dim stillOpen As Boolean
+    If mModalForm = 0 Then Exit Function
+    If IsWindow(mModalForm) <> 0 Then stillOpen = (IsWindowVisible(mModalForm) <> 0)
+    If stillOpen Then ModalOpen = True Else mModalForm = 0
+End Function
 
 Private Sub DoQueuedWork()
     Dim t0 As Single, w As Variant, i As Long, done As Long, waiting As Boolean

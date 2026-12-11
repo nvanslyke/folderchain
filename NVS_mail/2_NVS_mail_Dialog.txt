@@ -122,6 +122,12 @@ Private Declare PtrSafe Function IsIconic Lib "user32" (ByVal hWnd As LongPtr) A
 Private Const SWP_NOZORDER As Long = &H4
 Private Const SWP_NOACTIVATE As Long = &H10
 Private Const MONITOR_DEFAULTTONEAREST As Long = 2
+Private Const SWP_NOSIZE As Long = &H1
+Private Const SWP_NOMOVE As Long = &H2
+Private Const HWND_TOPMOST As Long = -1
+Private Const HWND_NOTOPMOST As Long = -2
+
+Private mErrLogged As String        ' where errors were already logged, once each
 
 Private Sub UserForm_Initialize()
     mCancelled = True
@@ -148,6 +154,10 @@ Private Sub UserForm_Activate()
             Case Else
                 mHwnd = NVS_PlaceForm(Me, mOwner, False)
         End Select
+        If mMode <> MODE_PROGRESS Then
+            KeepOnTop True                  ' Outlook waits on this window until it closes
+            NVS_DialogShown mHwnd
+        End If
     End If
     Select Case mMode
         Case MODE_FOLDER
@@ -162,6 +172,7 @@ Private Sub UserForm_Activate()
 End Sub
 
 Private Sub UserForm_QueryClose(Cancel As Integer, CloseMode As Integer)
+    On Error Resume Next
     If CloseMode = vbFormControlMenu Then
         Cancel = True
         If mMode = MODE_PROGRESS Then
@@ -180,7 +191,11 @@ Private Sub UserForm_Terminate()
 End Sub
 
 Private Sub UserForm_Resize()
+    On Error GoTo Failed
     If mMode = MODE_FOLDER Then LayoutFolders
+    Exit Sub
+Failed:
+    LogError "UserForm_Resize"
 End Sub
 
 ' Hides the window (which ends Me.Show) and stops sending it the mouse wheel.
@@ -188,8 +203,38 @@ End Sub
 Private Sub HideNow()
     On Error Resume Next
     If mMode = MODE_FOLDER Then SaveMoveSize
+    KeepOnTop False
     NVS_WheelOff Me
     Me.Hide
+    NVS_DialogShown 0
+End Sub
+
+' While Outlook waits on this window, it stays in front of every other window,
+' Outlook's and other programs', until you answer it. Otherwise another window
+' could cover it, leaving Outlook waiting on a window you can't see, with
+' nothing you can click. It lets go before it closes, and while it asks you
+' something in a window of its own.
+Private Sub KeepOnTop(ByVal onTop As Boolean)
+    On Error Resume Next
+    If mHwnd = 0 Then Exit Sub
+    If onTop Then
+        SetWindowPos mHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE Or SWP_NOSIZE Or SWP_NOACTIVATE
+    Else
+        SetWindowPos mHwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE Or SWP_NOSIZE Or SWP_NOACTIVATE
+    End If
+End Sub
+
+' A slip in one of this window's buttons, keys or clicks goes in NVS_mail's
+' log (once per place), not in Visual Basic's error box: that box can open
+' behind this window and leave Outlook waiting on it.
+Private Sub LogError(ByVal where As String)
+    Dim num As Long, desc As String
+    num = Err.Number
+    desc = Err.Description
+    On Error Resume Next
+    If InStr(mErrLogged, "|" & where & "|") > 0 Then Exit Sub
+    mErrLogged = mErrLogged & "|" & where & "|"
+    NVS_Log "error in the " & Me.Caption & " window (" & where & "): " & num & " " & desc
 End Sub
 
 ' The mouse wheel turned over this window (called by NVS_mail's wheel hook).
@@ -204,6 +249,7 @@ Public Sub NvsWheel(ByVal notches As Long)
 End Sub
 
 Private Sub btnOK_Click()
+    On Error GoTo Failed
     Select Case mMode
         Case MODE_FOLDER
             ChooseFolder
@@ -218,9 +264,13 @@ Private Sub btnOK_Click()
             mCancelled = False
             HideNow
     End Select
+    Exit Sub
+Failed:
+    LogError "btnOK_Click"
 End Sub
 
 Private Sub btnCancel_Click()
+    On Error GoTo Failed
     If mMode = MODE_PROGRESS Then
         mCancelRequested = True
         btnCancel.Enabled = False
@@ -230,18 +280,26 @@ Private Sub btnCancel_Click()
         mAction = "close"
         HideNow
     End If
+    Exit Sub
+Failed:
+    LogError "btnCancel_Click"
 End Sub
 
 ' The keyboard in the folder tree, the color swatches or a list's rows.
 Private Sub txtKeys_KeyDown(ByVal KeyCode As MSForms.ReturnInteger, ByVal Shift As Integer)
+    On Error GoTo Failed
     Select Case mMode
         Case MODE_FOLDER: TreeKey KeyCode, Shift
         Case MODE_COLOR: ColorKey KeyCode, Shift
         Case MODE_LIST: ListKey KeyCode, Shift
     End Select
+    Exit Sub
+Failed:
+    LogError "txtKeys_KeyDown"
 End Sub
 
 Private Sub txtKeys_KeyPress(ByVal KeyAscii As MSForms.ReturnInteger)
+    On Error GoTo Failed
     If mMode = MODE_FOLDER And KeyAscii >= 32 Then
         ' Typing in the tree goes into Search.
         txtFilter.SetFocus
@@ -249,14 +307,25 @@ Private Sub txtKeys_KeyPress(ByVal KeyAscii As MSForms.ReturnInteger)
         txtFilter.SelStart = Len(txtFilter.Text)
     End If
     KeyAscii = 0                            ' nothing is ever typed into this box
+    Exit Sub
+Failed:
+    LogError "txtKeys_KeyPress"
 End Sub
 
 Private Sub txtKeys_Enter()
+    On Error GoTo Failed
     If mMode = MODE_FOLDER Then SetTreeFocus True
+    Exit Sub
+Failed:
+    LogError "txtKeys_Enter"
 End Sub
 
 Private Sub lblHit_MouseDown(ByVal Button As Integer, ByVal Shift As Integer, ByVal X As Single, ByVal Y As Single)
+    On Error GoTo Failed
     If mMode = MODE_FOLDER Then TreeMouseDown Button, X, Y
+    Exit Sub
+Failed:
+    LogError "lblHit_MouseDown"
 End Sub
 
 '------------------------------------------------------------------------------
@@ -844,6 +913,7 @@ End Sub
 
 Private Sub txtFilter_Change()
     Dim i As Long
+    On Error GoTo Failed
     If Trim$(txtFilter.Text) = "" And mSel >= 0 Then
         ' Back to the tree: open the folders above the one picked in Search.
         i = gNVS_FolderParent(mSel)
@@ -853,17 +923,29 @@ Private Sub txtFilter_Change()
         Loop
     End If
     RefreshFolders True
+    Exit Sub
+Failed:
+    LogError "txtFilter_Change"
 End Sub
 
 Private Sub txtFilter_Enter()
+    On Error GoTo Failed
     SetTreeFocus True
+    Exit Sub
+Failed:
+    LogError "txtFilter_Enter"
 End Sub
 
 Private Sub txtFilter_Exit(ByVal Cancel As MSForms.ReturnBoolean)
+    On Error GoTo Failed
     SetTreeFocus False
+    Exit Sub
+Failed:
+    LogError "txtFilter_Exit"
 End Sub
 
 Private Sub txtFilter_KeyDown(ByVal KeyCode As MSForms.ReturnInteger, ByVal Shift As Integer)
+    On Error GoTo Failed
     Select Case KeyCode
         Case vbKeyReturn
             KeyCode = 0
@@ -875,6 +957,9 @@ Private Sub txtFilter_KeyDown(ByVal KeyCode As MSForms.ReturnInteger, ByVal Shif
         Case vbKeyRight, vbKeyLeft
             If txtFilter.Text = "" Then TreeKey KeyCode, Shift                ' nothing to move the cursor in
     End Select
+    Exit Sub
+Failed:
+    LogError "txtFilter_KeyDown"
 End Sub
 
 ' Keys for the tree, from the tree itself or from the Search box.
@@ -932,6 +1017,7 @@ End Sub
 
 Private Sub lblHit_MouseMove(ByVal Button As Integer, ByVal Shift As Integer, ByVal X As Single, ByVal Y As Single)
     Dim r As Long, i As Long
+    On Error GoTo Failed
     Select Case mMode
         Case MODE_FOLDER
             r = mTop + Int(Y / ROW_H)
@@ -944,9 +1030,13 @@ Private Sub lblHit_MouseMove(ByVal Button As Integer, ByVal Shift As Integer, By
             i = SwatchAt(X, Y)
             If i > 0 Then lblHint.Caption = NVS_ColorName(i)
     End Select
+    Exit Sub
+Failed:
+    LogError "lblHit_MouseMove"
 End Sub
 
 Private Sub lblHit_DblClick(ByVal Cancel As MSForms.ReturnBoolean)
+    On Error GoTo Failed
     Select Case mMode
         Case MODE_FOLDER
             If Not mArrowDown Then ChooseFolder          ' a double-click on the arrow just opens/closes
@@ -961,27 +1051,43 @@ Private Sub lblHit_DblClick(ByVal Cancel As MSForms.ReturnBoolean)
                 HideNow
             End If
     End Select
+    Exit Sub
+Failed:
+    LogError "lblHit_DblClick"
 End Sub
 
 Private Sub sbTree_Change()
+    On Error GoTo Failed
     If mPainting Then Exit Sub
     If sbTree.Value <> mTop Then
         mTop = sbTree.Value
         PaintTree
     End If
+    Exit Sub
+Failed:
+    LogError "sbTree_Change"
 End Sub
 
 Private Sub sbTree_Scroll()
+    On Error GoTo Failed
     sbTree_Change
+    Exit Sub
+Failed:
+    LogError "sbTree_Scroll"
 End Sub
 
 Private Sub fraTree_Exit(ByVal Cancel As MSForms.ReturnBoolean)
+    On Error GoTo Failed
     ' Focus went to the buttons: show the selection the way an inactive list does.
     If Not Me.ActiveControl Is txtFilter Then SetTreeFocus False
+    Exit Sub
+Failed:
+    LogError "fraTree_Exit"
 End Sub
 
 ' Pointer off the rows: no row is lit up.
 Private Sub UserForm_MouseMove(ByVal Button As Integer, ByVal Shift As Integer, ByVal X As Single, ByVal Y As Single)
+    On Error GoTo Failed
     Select Case mMode
         Case MODE_FOLDER
             If mHover <> -1 Then
@@ -991,28 +1097,38 @@ Private Sub UserForm_MouseMove(ByVal Button As Integer, ByVal Shift As Integer, 
         Case MODE_COLOR
             If mColor >= 1 Then lblHint.Caption = NVS_ColorName(mColor) Else lblHint.Caption = "Click a color"
     End Select
+    Exit Sub
+Failed:
+    LogError "UserForm_MouseMove"
 End Sub
 
 ' New... creates a folder inside the selected one, like Outlook's Move Items.
 Private Sub btnNew_Click()
-    Dim parentF As Outlook.Folder, nm As String, nf As Outlook.Folder, newID As String
+    Dim parentF As Outlook.Folder, nm As String, nf As Outlook.Folder, newID As String, why As String
+    On Error GoTo Failed
     If mSel < 0 Then
         Beep
         Exit Sub
     End If
+    KeepOnTop False                     ' so the box asking for the name opens in front
     nm = Trim$(InputBox("Name of the new folder inside '" & gNVS_FolderName(mSel) & "':", "Create New Folder"))
+    KeepOnTop True
     If nm = "" Then Exit Sub
     Set parentF = NVS_FolderFromCache(mSel)
     If parentF Is Nothing Then Exit Sub
 
     On Error Resume Next
     Set nf = parentF.Folders.Add(nm)
+    why = Err.Description
+    On Error GoTo Failed
     If nf Is Nothing Then
-        MsgBox "Couldn't create the folder: " & Err.Description, vbExclamation + vbMsgBoxSetForeground, "Create New Folder"
+        KeepOnTop False
+        MsgBox "Couldn't create the folder: " & why, vbExclamation + vbMsgBoxSetForeground + vbSystemModal, _
+               "Create New Folder"
+        KeepOnTop True
         Exit Sub
     End If
     newID = nf.EntryID
-    On Error GoTo 0
 
     mExpanded(gNVS_FolderID(mSel)) = True
     NVS_BuildFolderCache mStores, True
@@ -1020,6 +1136,10 @@ Private Sub btnNew_Click()
     txtFilter.Text = ""
     RefreshFolders True
     txtKeys.SetFocus
+    Exit Sub
+Failed:
+    LogError "btnNew_Click"
+    KeepOnTop True
 End Sub
 
 '==============================================================================
@@ -1093,7 +1213,11 @@ Private Sub UpdatePreview()
 End Sub
 
 Private Sub txtCat_Change()
+    On Error GoTo Failed
     UpdatePreview
+    Exit Sub
+Failed:
+    LogError "txtCat_Change"
 End Sub
 
 Private Function SwatchAt(ByVal X As Single, ByVal Y As Single) As Long
@@ -1132,6 +1256,7 @@ End Sub
 
 Private Sub lblHit_MouseUp(ByVal Button As Integer, ByVal Shift As Integer, ByVal X As Single, ByVal Y As Single)
     Dim i As Long, r As Long
+    On Error GoTo Failed
     Select Case mMode
         Case MODE_COLOR
             i = SwatchAt(X, Y)
@@ -1142,6 +1267,9 @@ Private Sub lblHit_MouseUp(ByVal Button As Integer, ByVal Shift As Integer, ByVa
             If r >= 1 And r <= mListN Then SelectListRow r
             txtKeys.SetFocus
     End Select
+    Exit Sub
+Failed:
+    LogError "lblHit_MouseUp"
 End Sub
 
 '==============================================================================
@@ -1276,20 +1404,32 @@ Private Sub UpdateListButtons()
 End Sub
 
 Private Sub btnAdd_Click()
+    On Error GoTo Failed
     mAction = "add"
     HideNow
+    Exit Sub
+Failed:
+    LogError "btnAdd_Click"
 End Sub
 
 Private Sub btnChange_Click()
+    On Error GoTo Failed
     If mListSel < 1 Then Exit Sub
     mAction = "change"
     HideNow
+    Exit Sub
+Failed:
+    LogError "btnChange_Click"
 End Sub
 
 Private Sub btnRemove_Click()
+    On Error GoTo Failed
     If mListSel < 1 Then Exit Sub
     mAction = "remove"
     HideNow
+    Exit Sub
+Failed:
+    LogError "btnRemove_Click"
 End Sub
 
 '==============================================================================

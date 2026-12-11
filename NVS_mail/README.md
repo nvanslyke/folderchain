@@ -145,9 +145,15 @@ Replace the code in each place: click in its code window, **Ctrl+A**, **Delete**
 2. Choose **Tools > References** and untick **UIAutomationClient** (only Transcribe Call used it).
 3. Take the Transcribe Call button off your ribbon or Quick Access Toolbar.
 
-**Coming from the version where Find a Time reads `2pmCT`:** replace file 2 only. The Move Items window no longer grows each time it opens. The first time, it opens at its standard size; drag its edge to the size you want, and it reopens at that size from then on.
+**Coming from the version where the Move Items window stopped growing:** replace files 1 and 2. This should stop Outlook freezing now and then while you file, until you had to end it in Task Manager:
 
-**Coming from the version that first found times in the chain (with "Use their times"):** replace files 2 and 5. Find a Time now reads emails much more loosely, so it finds times it used to miss, and the Move Items window no longer grows each time it opens.
+* Move Items, NVS_mail's other windows that wait for your answer, and the messages from its buttons now stay in front of every window, including other programs', until you answer them. Before, another window could cover one, and Outlook was left waiting on a window you couldn't see, with nothing you could click.
+* If File to Chain, Move (chain) or Undo Move hits a problem, it tells you in a message, and puts the details in the log, instead of leaving Outlook stuck.
+* New mail is colored once the Move Items window has closed, not while it's open.
+
+**Coming from the version where Find a Time reads `2pmCT`:** replace files 1 and 2. The Move Items window no longer grows each time it opens: the first time, it opens at its standard size; drag its edge to the size you want, and it reopens at that size from then on. And Outlook should no longer freeze now and then while you file (see above).
+
+**Coming from the version that first found times in the chain (with "Use their times"):** replace files 1, 2 and 5. Find a Time now reads emails much more loosely, so it finds times it used to miss, the Move Items window no longer grows each time it opens, and Outlook should no longer freeze now and then while you file.
 
 **Coming from the version where Find a Time already had "When everyone's free":** replace files 1, 2 and 5. File 1 now hands Find a Time the chain's newest emails, so it can find the times in them.
 
@@ -220,7 +226,7 @@ To choose a Windows folder, the same Save As window opens. Go into the folder yo
 * **Search** finds a folder anywhere in your mailbox as you type. Folders whose name starts with what you typed come first, then ones with a word starting with it, then ones inside a folder that matches. Each result shows where it is. Clear the search and you're back in the tree, on the folder you found.
 * **Mouse:** click an arrow to open or close a folder, **double-click** a folder to move there, and scroll with the **mouse wheel**.
 * **New...** (Alt+N) creates a folder inside the selected one.
-* It opens in the middle of the Outlook window you're working in, on the same screen and in front of Outlook. Drag its edge to resize it, and it reopens at that size. The size is kept as a share of the screen, so it takes up the same part of a laptop screen as of a big monitor, and it never reopens wider than 60% of the screen or taller than 85%.
+* It opens in the middle of the Outlook window you're working in, on the same screen and in front of Outlook. Until you pick a folder or cancel, it stays in front of every window, including other programs', because Outlook waits for it. Drag its edge to resize it, and it reopens at that size. The size is kept as a share of the screen, so it takes up the same part of a laptop screen as of a big monitor, and it never reopens wider than 60% of the screen or taller than 85%.
 
 In conversation view, selecting a collapsed conversation moves all of its emails in the current folder.
 
@@ -521,8 +527,9 @@ Folder colors, save locations, recent searches and the last folder you moved mai
 * **"User-defined type not defined" when compiling:** the form isn't named exactly `NVS_mail_Dialog`. It's probably still `UserForm1` or `NVS_mail_FolderPicker`, or the name has a typo.
 * **Red line, or "Duplicate Option statement", "Invalid outside procedure" or "Only comments may appear after End Sub" right after pasting:** there's an extra `Option Explicit` (keep only the first one), a file was pasted twice, or a file went in the wrong place. File 1 goes in a Module, file 2 in the UserForm's code window, and file 3 in ThisOutlookSession. If ThisOutlookSession has your own code too, see step 4.
 * **Buttons do nothing after restarting Outlook:** macros are disabled. See steps 1 and 5.
-* **Outlook seems frozen and you can't click anything:** usually an NVS_mail or Outlook window is waiting for you somewhere you can't see it: behind Outlook, or on a screen that's no longer connected. Press **Alt+Tab** to find it, or **Esc** to cancel it. NVS_mail's windows and messages now always open in front of Outlook, on the screen you're working on.
-  * If Outlook really does hang, open `%TEMP%\NVS_mail.log` in Notepad (type that into the File Explorer address bar). Its last lines show what NVS_mail was doing and how long each step took. Send them to whoever looks after your NVS_mail.
+* **Outlook seems frozen and you can't click anything:** Outlook is waiting for your answer in a window you can't see. The windows and messages of NVS_mail's buttons (Move Items, Folder Color and the rest) now stay in front of every window until you answer them, so they shouldn't cause this any more. If it happens anyway, press **Alt+Tab** to look for the window, or **Esc** to cancel it.
+  * If that doesn't help, open `%TEMP%\NVS_mail.log` in Notepad (type that into the File Explorer address bar) before you end Outlook in Task Manager. Its last lines show which button was running and the last step it reached. For example, "Move Items window opened" with no "closed" after it means that window was waiting, and "moved, recoloring" as the last line means Outlook got stuck coloring the chain. Send them to whoever looks after your NVS_mail.
+  * If one of NVS_mail's move buttons hits a problem, it says so in a message, and the details go in the same log.
   * NVS_mail colors big batches of new mail a few at a time, so Outlook stays usable, and it gives up on a single giant chain after a few seconds. Outlook can put thousands of automated emails with the same subject into one chain.
 * **"There was an error reading the rules from the server. The format of the server rules was not recognized." when Outlook starts:** this is an Outlook problem with one of your rules, not something NVS_mail does. Microsoft lists it as a known issue that appears after rules are changed in classic Outlook. Usually a single rule is to blame, often the one you made or changed most recently in classic Outlook. To find it without losing your other rules:
   1. Open Outlook on the web (outlook.office.com) and go to **Settings > Mail > Rules**.
